@@ -1,0 +1,6 @@
+{
+  "name": "تالار هنر پارس | سامانه فروش بلیط سالن",
+  "description": "سامانه جامع رزرو و فروش آنلاین بلیط کنسرت و تئاتر با انتخاب تعاملی صندلی، ثبت‌نام و احراز هویت پیامکی (2FA)، درگاه پرداخت آنلاین و صدور آنی شماره بلیط.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

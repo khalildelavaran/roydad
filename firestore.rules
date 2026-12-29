@@ -1,0 +1,193 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprints
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'createdAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 2
+        && data.displayName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserPrivateProfile(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'phone', 'nationalId', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'phone', 'nationalId', 'email', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 100
+        && data.phone is string
+        && data.phone.size() == 11
+        && data.phone.matches('^09[0-9]{9}$')
+        && data.nationalId is string
+        && data.nationalId.size() == 10
+        && data.nationalId.matches('^[0-9]{10}$')
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 120
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicketOrder(data) {
+      return data.keys().hasAll([
+          'userId', 'ticketNumber', 'trackingCode', 'performanceId',
+          'performanceTitle', 'venue', 'dateLabel', 'timeLabel',
+          'seats', 'totalAmount', 'buyerName', 'buyerPhone',
+          'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'ticketNumber', 'trackingCode', 'performanceId',
+          'performanceTitle', 'venue', 'dateLabel', 'timeLabel',
+          'seats', 'totalAmount', 'buyerName', 'buyerPhone',
+          'status', 'createdAt'
+        ])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.ticketNumber is string
+        && data.ticketNumber.size() >= 6
+        && data.ticketNumber.size() <= 32
+        && data.ticketNumber.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.trackingCode is string
+        && data.trackingCode.size() >= 6
+        && data.trackingCode.size() <= 32
+        && data.trackingCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.performanceId is string
+        && data.performanceId.size() >= 2
+        && data.performanceId.size() <= 64
+        && data.performanceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.performanceTitle is string
+        && data.performanceTitle.size() >= 2
+        && data.performanceTitle.size() <= 140
+        && data.venue is string
+        && data.venue.size() >= 2
+        && data.venue.size() <= 100
+        && data.dateLabel is string
+        && data.dateLabel.size() >= 2
+        && data.dateLabel.size() <= 60
+        && data.timeLabel is string
+        && data.timeLabel.size() >= 2
+        && data.timeLabel.size() <= 30
+        && data.seats is list
+        && data.seats.size() >= 1
+        && data.seats.size() <= 6
+        && data.seats[0] is string
+        && data.seats[0].size() >= 1
+        && data.seats[0].size() <= 32
+        && data.totalAmount is number
+        && data.totalAmount > 0
+        && data.totalAmount <= 1000000000
+        && data.buyerName is string
+        && data.buyerName.size() >= 2
+        && data.buyerName.size() <= 100
+        && data.buyerPhone is string
+        && data.buyerPhone.size() == 11
+        && data.buyerPhone.matches('^09[0-9]{9}$')
+        && data.status == 'confirmed'
+        && data.createdAt is timestamp;
+    }
+
+    // User Account Anchor
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName']);
+      allow delete: if false;
+
+      // Isolated PII Profile
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'profile';
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'profile'
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserPrivateProfile(incoming())
+          && incoming().uid == userId
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && docId == 'profile'
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserPrivateProfile(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'nationalId', 'email', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Confirmed Ticket Vault (Terminal State Locked)
+      match /tickets/{ticketId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(ticketId);
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(ticketId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidTicketOrder(incoming())
+          && incoming().userId == userId
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // Read-Only Public Performance Catalog
+    match /performances/{performanceId} {
+      allow get: if isValidId(performanceId);
+      allow list: if resource.data.isActive == true;
+      allow write: if false;
+    }
+  }
+}

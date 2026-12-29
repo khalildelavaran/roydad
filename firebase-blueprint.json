@@ -1,0 +1,198 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Public account metadata for a registered ticket buyer.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII profile for a ticket buyer.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^09[0-9]{9}$"
+        },
+        "nationalId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{10}$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "fullName", "phone", "nationalId", "email", "updatedAt"]
+    },
+    "TicketOrder": {
+      "title": "TicketOrder",
+      "description": "Confirmed venue ticket purchase issued after 2FA verification and online payment.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ticketNumber": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackingCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "performanceId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "performanceTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "venue": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "dateLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "timeLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "seats": {
+          "type": "array"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "buyerPhone": {
+          "type": "string",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^09[0-9]{9}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "ticketNumber",
+        "trackingCode",
+        "performanceId",
+        "performanceTitle",
+        "venue",
+        "dateLabel",
+        "timeLabel",
+        "seats",
+        "totalAmount",
+        "buyerName",
+        "buyerPhone",
+        "status",
+        "createdAt"
+      ]
+    },
+    "PerformanceCatalog": {
+      "title": "PerformanceCatalog",
+      "description": "Publicly readable performance event metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "isActive": {
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "title", "isActive"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Owner-only user account anchor document."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Owner-only isolated PII document (phone, nationalId, email)."
+    },
+    "/users/{userId}/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/TicketOrder" },
+      "description": "Owner-only confirmed venue ticket orders."
+    },
+    "/performances/{performanceId}": {
+      "schema": { "$ref": "#/entities/PerformanceCatalog" },
+      "description": "Read-only public performance catalog entries."
+    }
+  }
+}
