@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  FileText,
   LogOut,
   Printer,
   Search,
@@ -35,6 +39,11 @@ import type {
   TicketRecord,
   TransactionRecord,
 } from '../types/ticket.ts';
+import {
+  computeInvoiceBreakdown,
+  downloadOfficialInvoice,
+  printOfficialInvoice,
+} from '../utils/invoiceGenerator.ts';
 import { TicketConfirmation } from './TicketConfirmation.tsx';
 import { TicketRemindersPanel, type LocalCalendarLink } from './TicketRemindersPanel.tsx';
 
@@ -163,6 +172,25 @@ export function BuyerProfile({
   const [txSearch, setTxSearch] = useState('');
   const [txFilter, setTxFilter] = useState<TxFilter>('all');
   const [previewTicket, setPreviewTicket] = useState<TicketRecord | null>(null);
+  const [expandedTaxTicket, setExpandedTaxTicket] = useState<string | null>(null);
+  const [downloadedInvoiceKey, setDownloadedInvoiceKey] = useState<string | null>(null);
+  const [printedInvoiceKey, setPrintedInvoiceKey] = useState<string | null>(null);
+
+  const handlePrintInvoice = (ticket: TicketRecord) => {
+    printOfficialInvoice(ticket);
+    setPrintedInvoiceKey(ticket.ticketNumber);
+    window.setTimeout(() => {
+      setPrintedInvoiceKey((prev) => (prev === ticket.ticketNumber ? null : prev));
+    }, 2400);
+  };
+
+  const handleDownloadInvoice = (ticket: TicketRecord) => {
+    downloadOfficialInvoice(ticket);
+    setDownloadedInvoiceKey(ticket.ticketNumber);
+    window.setTimeout(() => {
+      setDownloadedInvoiceKey((prev) => (prev === ticket.ticketNumber ? null : prev));
+    }, 2400);
+  };
 
   // Reminders state
   const [serverReminders, setServerReminders] = useState<ReminderRecord[]>([]);
@@ -400,7 +428,7 @@ export function BuyerProfile({
         previewSms?: SmsPreviewMessage;
       };
       if (!res.ok) {
-        setAuthError(data.error ?? 'خطا در ارسال پیامک تایید.');
+        setAuthError(data.error ?? 'خطا در ارسال کد ثبت‌نام.');
         return;
       }
       if (data.previewSms) {
@@ -411,7 +439,7 @@ export function BuyerProfile({
       setOtpDigits(['', '', '', '', '', '']);
       window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
     } catch {
-      setAuthError('ارتباط با سرور پیامک برقرار نشد.');
+      setAuthError('ارتباط با سامانه ثبت‌نام برقرار نشد.');
     } finally {
       setAuthLoading(false);
     }
@@ -637,10 +665,10 @@ export function BuyerProfile({
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#B8B2A6]">
               <span>
                 {firebaseUser && sessionToken
-                  ? 'حساب گوگل + تایید پیامکی 2FA'
+                  ? 'حساب گوگل + ثبت‌نام'
                   : firebaseUser
                     ? `حساب گوگل: ${firebaseUser.email}`
-                    : `شماره تاییدشده: ${profileForm.phone}`}
+                    : `شماره ثبت‌نام‌شده: ${profileForm.phone}`}
               </span>
               <button
                 type="button"
@@ -655,13 +683,13 @@ export function BuyerProfile({
         </div>
 
         {!isUnlocked ? (
-          /* Access Gate: SMS 2FA OR Google Sign-In */
+          /* Access Gate: Registration OR Google Sign-In */
           <div className="grid grid-cols-1 gap-6 rounded-xl border border-white/10 bg-[#141418] p-6 sm:p-8 lg:grid-cols-12">
-            {/* SMS 2FA Login */}
+            {/* Registration Login */}
             <div className="space-y-4 lg:col-span-7 lg:border-l lg:border-white/10 lg:pl-8">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F2EB]">
                 <Smartphone className="h-4 w-4 text-[#D4A34C]" />
-                <span>ورود امن با شماره موبایل و پیامک تایید (2FA)</span>
+                <span>ورود و ثبت‌نام با شماره موبایل</span>
               </div>
               <p className="text-xs leading-relaxed text-[#9E978B]">
                 برای مشاهده پروفایل، آمار خریدهای قبلی و تاریخچه کامل تراکنش‌های بانکی خود، شماره موبایل ثبت‌شده هنگام خرید را وارد کنید.
@@ -968,6 +996,10 @@ export function BuyerProfile({
                             const ticketReminder = serverReminders.find(
                               (r) => r.ticketNumber === ticket.ticketNumber,
                             );
+                            const invoice = computeInvoiceBreakdown(ticket);
+                            const isTaxOpen = expandedTaxTicket === ticket.ticketNumber;
+                            const isDownloaded = downloadedInvoiceKey === ticket.ticketNumber;
+                            const isPrinted = printedInvoiceKey === ticket.ticketNumber;
                             return (
                               <article
                                 key={ticket.ticketNumber}
@@ -993,22 +1025,109 @@ export function BuyerProfile({
                                   </div>
 
                                   <div className="mt-3 text-xs leading-relaxed text-[#D0C9BC]">
-                                    صندلی‌ها: {ticket.seats.map(formatSeatPersian).join(' ، ')}
+                                    صندلی‌ها: {ticket.seats.map((s) => formatSeatPersian(s)).join(' ، ')}
+                                  </div>
+
+                                  {/* Compact Tax Summary & Toggleable Breakdown */}
+                                  <div className="mt-3 rounded-lg border border-white/10 bg-[#101014] px-3 py-2 text-[11px]">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#B8B2A6]">
+                                        <span className="tabular-nums">
+                                          پایه: <span className="text-[#E5DFD3]">{formatToman(invoice.subtotal)}</span>
+                                        </span>
+                                        <span className="tabular-nums">
+                                          مالیات ۹٪: <span className="text-[#D4A34C]">{formatToman(invoice.taxAmount)}</span>
+                                        </span>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedTaxTicket((prev) =>
+                                            prev === ticket.ticketNumber ? null : ticket.ticketNumber,
+                                          )
+                                        }
+                                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium text-[#D4A34C] hover:underline"
+                                      >
+                                        <span>{isTaxOpen ? 'بستن جزئیات مالیات' : 'تفکیک مالیات'}</span>
+                                        {isTaxOpen ? (
+                                          <ChevronUp className="h-3 w-3" />
+                                        ) : (
+                                          <ChevronDown className="h-3 w-3" />
+                                        )}
+                                      </button>
+                                    </div>
+
+                                    {isTaxOpen && (
+                                      <div className="mt-2.5 space-y-1.5 border-t border-white/10 pt-2.5 text-[#D0C9BC]">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[#9E978B]">شماره فاکتور:</span>
+                                          <span className="font-mono-tabular font-semibold text-[#F5F2EB]" dir="ltr">
+                                            {invoice.invoiceNumber}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[#9E978B]">مالیات بر ارزش افزوده (۶٪):</span>
+                                          <span className="tabular-nums">{formatToman(invoice.vatCore6)}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[#9E978B]">عوارض ارزش افزوده (۳٪):</span>
+                                          <span className="tabular-nums">{formatToman(invoice.duties3)}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between gap-2 border-t border-white/5 pt-1.5">
+                                          <span className="text-[#9E978B]">معادل ریالی کل:</span>
+                                          <span className="tabular-nums font-medium text-[#F5F2EB]">
+                                            {toPersianDigits(invoice.totalAmountRial.toLocaleString('en-US'))} ریال
+                                          </span>
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
 
-                                <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3.5 text-xs">
-                                  <div className="tabular-nums font-semibold text-[#F5F2EB]">
-                                    {formatToman(ticket.totalAmount)}
+                                <div className="mt-4 flex flex-col gap-3 border-t border-white/10 pt-3.5 text-xs">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[#9E978B]">مبلغ کل پرداخت‌شده:</span>
+                                    <span className="tabular-nums text-sm font-bold text-[#F5F2EB]">
+                                      {formatToman(ticket.totalAmount)}
+                                    </span>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewTicket(ticket)}
-                                    className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#1E1E26] px-3 py-1.5 font-medium text-[#E5DFD3] transition-colors hover:border-[#D4A34C] hover:text-[#D4A34C]"
-                                  >
-                                    <Printer className="h-3.5 w-3.5" />
-                                    <span>مشاهده و چاپ بلیط</span>
-                                  </button>
+
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePrintInvoice(ticket)}
+                                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 font-semibold transition-colors ${
+                                        isPrinted
+                                          ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                                          : 'border-[#D4A34C]/60 bg-[#D4A34C]/15 text-[#D4A34C] hover:bg-[#D4A34C] hover:text-[#0E0E11]'
+                                      }`}
+                                    >
+                                      <FileText className="h-3.5 w-3.5" />
+                                      <span>{isPrinted ? 'آماده چاپ / PDF' : 'چاپ / PDF فاکتور'}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDownloadInvoice(ticket)}
+                                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 font-medium transition-colors ${
+                                        isDownloaded
+                                          ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                                          : 'border-white/15 bg-[#1E1E26] text-[#D0C9BC] hover:border-white/35 hover:text-[#F5F2EB]'
+                                      }`}
+                                    >
+                                      <Download className="h-3.5 w-3.5" />
+                                      <span>{isDownloaded ? 'دانلود شد' : 'دانلود فاکتور'}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewTicket(ticket)}
+                                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#1E1E26] px-2.5 py-1.5 font-medium text-[#E5DFD3] transition-colors hover:border-[#D4A34C] hover:text-[#D4A34C]"
+                                    >
+                                      <Printer className="h-3.5 w-3.5" />
+                                      <span>مشاهده بلیط</span>
+                                    </button>
+                                  </div>
                                 </div>
 
                                 <TicketRemindersPanel
@@ -1156,13 +1275,23 @@ export function BuyerProfile({
                                     </td>
                                     <td className="whitespace-nowrap px-4 py-3.5">
                                       {linkedTicket ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => setPreviewTicket(linkedTicket)}
-                                          className="text-[#D4A34C] hover:underline"
-                                        >
-                                          مشاهده بلیط
-                                        </button>
+                                        <div className="flex items-center gap-3">
+                                          <button
+                                            type="button"
+                                            onClick={() => setPreviewTicket(linkedTicket)}
+                                            className="text-[#E5DFD3] hover:text-[#D4A34C] hover:underline"
+                                          >
+                                            مشاهده بلیط
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handlePrintInvoice(linkedTicket)}
+                                            className="inline-flex items-center gap-1 font-medium text-[#D4A34C] hover:underline"
+                                          >
+                                            <FileText className="h-3.5 w-3.5" />
+                                            <span>فاکتور / PDF</span>
+                                          </button>
+                                        </div>
                                       ) : (
                                         <span className="text-[#6B665D]">—</span>
                                       )}
@@ -1231,7 +1360,7 @@ export function BuyerProfile({
 
                       <div>
                         <label className="mb-1.5 block text-xs font-medium text-[#D0C9BC]">
-                          شماره موبایل {sessionToken ? '(تاییدشده با پیامک 2FA)' : ''}
+                          شماره موبایل {sessionToken ? '(ثبت‌نام‌شده)' : ''}
                         </label>
                         <input
                           type="tel"
@@ -1334,7 +1463,7 @@ export function BuyerProfile({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="تایید شماره موبایل برای یادآوری پیامکی"
+          aria-label="ثبت‌نام و تایید شماره موبایل"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
           onClick={() => setShowPhoneVerifyModal(false)}
         >
@@ -1345,7 +1474,7 @@ export function BuyerProfile({
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#F5F2EB]">
                 <Smartphone className="h-4 w-4 text-[#D4A34C]" />
-                <span>تایید موبایل برای یادآوری پیامکی</span>
+                <span>ثبت‌نام و تایید شماره موبایل</span>
               </div>
               <button
                 type="button"
@@ -1358,7 +1487,7 @@ export function BuyerProfile({
             </div>
 
             <p className="mb-4 text-xs leading-relaxed text-[#9E978B]">
-              برای ثبت و ارسال یادآوری پیامکی، لطفاً شماره موبایل خرید خود را با کد تایید (2FA) تایید کنید.
+              برای فعال‌سازی یادآوری اجراها، لطفاً ثبت‌نام شماره موبایل خرید خود را تکمیل کنید.
             </p>
 
             {authError && (
@@ -1433,7 +1562,7 @@ export function BuyerProfile({
                   disabled={authLoading}
                   className="w-full rounded-lg bg-[#D4A34C] px-5 py-2.5 text-xs font-semibold text-[#0E0E11] transition-colors hover:bg-[#E0B15A] disabled:opacity-60"
                 >
-                  {authLoading ? 'بررسی...' : 'تایید و فعال‌سازی یادآوری پیامکی'}
+                  {authLoading ? 'بررسی...' : 'تایید و تکمیل ثبت‌نام'}
                 </button>
               </form>
             )}

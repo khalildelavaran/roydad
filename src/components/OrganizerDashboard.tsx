@@ -10,6 +10,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  Building2,
   CheckCircle2,
   Download,
   Edit3,
@@ -20,42 +21,33 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
   UserCheck,
-  X,
 } from 'lucide-react';
-import { formatSeatPersian, formatToman, toPersianDigits } from '../data/performances.ts';
-import type { OrganizerOverviewData, OrganizerPerformanceStat } from '../types/ticket.ts';
+import {
+  formatSeatPersian,
+  formatToman,
+  toPersianDigits,
+} from '../data/performances.ts';
+import { DEFAULT_SEEDED_VENUES } from '../utils/seoSchema.ts';
+import type {
+  ManagedVenue,
+  OrganizerOverviewData,
+  OrganizerPerformanceStat,
+  Performance,
+} from '../types/ticket.ts';
+import { PerformanceEditorModal } from './PerformanceEditorModal.tsx';
+import { VenueSeatManager } from './VenueSeatManager.tsx';
 
 interface OrganizerDashboardProps {
   lastIssuedTicketId: string | null;
+  venues?: ManagedVenue[];
   onPerformancesChanged: () => void;
+  onVenuesChanged?: () => void;
 }
 
-type OrganizerTab = 'overview' | 'shows' | 'attendees';
+type OrganizerTab = 'overview' | 'shows' | 'venues' | 'attendees';
 type AuthMode = 'login' | 'register';
-
-const BANNER_OPTIONS = [
-  {
-    url: '/src/assets/images/hero_symphony_concert_1797461400139.jpg',
-    label: 'ارکستر سمفونیک',
-  },
-  {
-    url: '/src/assets/images/banner_persian_traditional_1797461399557.jpg',
-    label: 'موسیقی سنتی ایرانی',
-  },
-  {
-    url: '/src/assets/images/banner_theatrical_drama_1797461400620.jpg',
-    label: 'تئاتر صحنه‌ای',
-  },
-  {
-    url: '/src/assets/images/banner_piano_recital_1797461400070.jpg',
-    label: 'رسیتال پیانو و ویولن',
-  },
-  {
-    url: '/src/assets/images/venue_grand_hall_1797461400736.jpg',
-    label: 'نمای تالار اصلی',
-  },
-];
 
 function escapeCsvCell(value: string | number): string {
   const str = String(value ?? '');
@@ -131,7 +123,9 @@ function TierTooltip({
 
 export function OrganizerDashboard({
   lastIssuedTicketId,
+  venues,
   onPerformancesChanged,
+  onVenuesChanged,
 }: OrganizerDashboardProps) {
   const [token, setToken] = useState<string>('');
   const [authMode, setAuthMode] = useState<AuthMode>('login');
@@ -148,34 +142,24 @@ export function OrganizerDashboard({
   // Dashboard state
   const [activeTab, setActiveTab] = useState<OrganizerTab>('overview');
   const [overview, setOverview] = useState<OrganizerOverviewData | null>(null);
+  const [localVenues, setLocalVenues] = useState<ManagedVenue[]>(
+    () => venues ?? DEFAULT_SEEDED_VENUES,
+  );
   const [loadingData, setLoadingData] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [attendeeSearch, setAttendeeSearch] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Create show modal
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [newShow, setNewShow] = useState({
-    title: '',
-    subtitle: '',
-    category: 'کنسرت زنده',
-    venue: 'تالار وحدت تهران',
-    hallName: 'سالن اصلی تالار وحدت',
-    directorOrMaestro: '',
-    description: '',
-    dateLabel: 'جمعه ۲ بهمن ۱۴۰۵',
-    timeLabel: '21:00',
-    durationMinutes: '95',
-    vipPrice: '1500000',
-    standardPrice: '980000',
-    balconyPrice: '650000',
-    bannerUrl: BANNER_OPTIONS[0].url,
-  });
-  const [createLoading, setCreateLoading] = useState(false);
+  // Unified Create / Edit modal state
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorMode, setEditorMode] = useState<'create' | 'edit'>('create');
+  const [editingPerf, setEditingPerf] = useState<Performance | null>(null);
 
-  // Edit pricing modal
-  const [editingShow, setEditingShow] = useState<OrganizerPerformanceStat | null>(null);
-  const [editPricing, setEditPricing] = useState({ vip: '', standard: '', balcony: '' });
-  const [editLoading, setEditLoading] = useState(false);
+  useEffect(() => {
+    if (venues && venues.length > 0) {
+      setLocalVenues(venues);
+    }
+  }, [venues]);
 
   const loadOverview = useCallback(async (activeToken: string) => {
     setLoadingData(true);
@@ -298,72 +282,24 @@ export function OrganizerDashboard({
     }
   };
 
-  const handleCreatePerformance = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCreateLoading(true);
+  const handleDeleteShow = async (perf: Performance) => {
     setActionMessage(null);
     try {
-      const res = await fetch('/api/organizer/performances', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(newShow),
+      const res = await fetch(`/api/organizer/performances/${encodeURIComponent(perf.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
       });
       const data = (await res.json()) as { overview?: OrganizerOverviewData; error?: string };
       if (!res.ok || !data.overview) {
-        setActionMessage({ type: 'err', text: data.error ?? 'ثبت اجرای جدید ناموفق بود.' });
+        setActionMessage({ type: 'err', text: data.error ?? 'حذف اجرا ناموفق بود.' });
         return;
       }
+      setConfirmDeleteId(null);
       setOverview(data.overview);
-      setShowCreateModal(false);
-      setActiveTab('shows');
       onPerformancesChanged();
-      setActionMessage({ type: 'ok', text: 'اجرای جدید با موفقیت ثبت شد و در صفحه اصلی منتشر گردید.' });
+      setActionMessage({ type: 'ok', text: `اجرای «${perf.title}» با موفقیت حذف شد.` });
     } catch {
-      setActionMessage({ type: 'err', text: 'ارتباط با سرور برقرار نشد.' });
-    } finally {
-      setCreateLoading(false);
-    }
-  };
-
-  const handleSavePricing = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingShow) return;
-    setEditLoading(true);
-    setActionMessage(null);
-    try {
-      const res = await fetch(
-        `/api/organizer/performances/${encodeURIComponent(editingShow.performance.id)}`,
-        {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            pricing: {
-              vip: Number(editPricing.vip),
-              standard: Number(editPricing.standard),
-              balcony: Number(editPricing.balcony),
-            },
-          }),
-        },
-      );
-      const data = (await res.json()) as { overview?: OrganizerOverviewData; error?: string };
-      if (!res.ok || !data.overview) {
-        setActionMessage({ type: 'err', text: data.error ?? 'بروزرسانی قیمت‌ها ناموفق بود.' });
-        return;
-      }
-      setOverview(data.overview);
-      setEditingShow(null);
-      onPerformancesChanged();
-      setActionMessage({ type: 'ok', text: 'تعرفه صندلی‌ها با موفقیت بروزرسانی شد.' });
-    } catch {
-      setActionMessage({ type: 'err', text: 'خطا در ذخیره تعرفه.' });
-    } finally {
-      setEditLoading(false);
+      setActionMessage({ type: 'err', text: 'خطا در ارتباط با سرور هنگام حذف اجرا.' });
     }
   };
 
@@ -479,11 +415,15 @@ export function OrganizerDashboard({
             </span>
             <button
               type="button"
-              onClick={() => setShowCreateModal(true)}
+              onClick={() => {
+                setEditorMode('create');
+                setEditingPerf(null);
+                setEditorOpen(true);
+              }}
               className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#D4A34C] px-3.5 py-2 font-semibold text-[#0E0E11] transition-colors hover:bg-[#E0B15A]"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>ثبت اجرای جدید</span>
+              <span>تعریف اجرای جدید (کنسرت / نمایش)</span>
             </button>
             <button
               type="button"
@@ -719,6 +659,7 @@ export function OrganizerDashboard({
                   [
                     ['overview', 'آمار و نمودارهای فروش'],
                     ['shows', `مدیریت اجراها (${toPersianDigits(overview.performances.length)})`],
+                    ['venues', `سالن‌ها و تعریف صندلی (${toPersianDigits(localVenues.length)})`],
                     ['attendees', `فهرست مهمانان و پذیرش (${toPersianDigits(overview.attendees.length)})`],
                   ] as const
                 ).map(([key, label]) => (
@@ -726,13 +667,14 @@ export function OrganizerDashboard({
                     key={key}
                     type="button"
                     onClick={() => setActiveTab(key)}
-                    className={`shrink-0 whitespace-nowrap rounded-md px-4 py-2 text-xs font-semibold transition-colors ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-4 py-2 text-xs font-semibold transition-colors ${
                       activeTab === key
                         ? 'bg-[#D4A34C] text-[#0E0E11]'
                         : 'text-[#B8B2A6] hover:text-[#F5F2EB]'
                     }`}
                   >
-                    {label}
+                    {key === 'venues' && <Building2 className="h-3.5 w-3.5" />}
+                    <span>{label}</span>
                   </button>
                 ))}
               </div>
@@ -838,7 +780,11 @@ export function OrganizerDashboard({
                       </p>
                       <button
                         type="button"
-                        onClick={() => setShowCreateModal(true)}
+                        onClick={() => {
+                          setEditorMode('create');
+                          setEditingPerf(null);
+                          setEditorOpen(true);
+                        }}
                         className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#D4A34C] px-5 py-2.5 text-xs font-semibold text-[#0E0E11] hover:bg-[#E0B15A]"
                       >
                         <Plus className="h-4 w-4" />
@@ -952,45 +898,92 @@ export function OrganizerDashboard({
                             </div>
                           </div>
 
-                          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingShow(stat);
-                                setEditPricing({
-                                  vip: String(perf.pricing.vip),
-                                  standard: String(perf.pricing.standard),
-                                  balcony: String(perf.pricing.balcony),
-                                });
-                              }}
-                              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#1E1E26] px-3 py-1.5 text-xs font-medium text-[#E5DFD3] hover:border-[#D4A34C] hover:text-[#D4A34C]"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              <span>ویرایش قیمت</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleSale(stat)}
-                              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#1E1E26] px-3 py-1.5 text-xs font-medium text-[#E5DFD3] hover:border-[#D4A34C] hover:text-[#D4A34C]"
-                            >
-                              {perf.isActive ? (
-                                <>
-                                  <PauseCircle className="h-3.5 w-3.5 text-amber-300" />
-                                  <span>توقف فروش</span>
-                                </>
-                              ) : (
-                                <>
-                                  <PlayCircle className="h-3.5 w-3.5 text-emerald-400" />
-                                  <span>فعال‌سازی فروش</span>
-                                </>
-                              )}
-                            </button>
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditorMode('edit');
+                                  setEditingPerf(perf);
+                                  setEditorOpen(true);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#1E1E26] px-3 py-1.5 text-xs font-medium text-[#E5DFD3] hover:border-[#D4A34C] hover:text-[#D4A34C]"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                <span>ویرایش کامل و صندلی‌ها</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleSale(stat)}
+                                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#1E1E26] px-3 py-1.5 text-xs font-medium text-[#E5DFD3] hover:border-[#D4A34C] hover:text-[#D4A34C]"
+                              >
+                                {perf.isActive ? (
+                                  <>
+                                    <PauseCircle className="h-3.5 w-3.5 text-amber-300" />
+                                    <span>توقف فروش</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <PlayCircle className="h-3.5 w-3.5 text-emerald-400" />
+                                    <span>فعال‌سازی فروش</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            {confirmDeleteId === perf.id ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteShow(perf)}
+                                  className="shrink-0 whitespace-nowrap rounded-lg border border-rose-500/50 bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30"
+                                >
+                                  تایید حذف
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="shrink-0 whitespace-nowrap rounded-lg border border-white/15 bg-[#141418] px-2.5 py-1.5 text-[11px] text-[#9E978B]"
+                                >
+                                  انصراف
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(perf.id)}
+                                aria-label={`حذف ${perf.title}`}
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-[#141418] px-2.5 py-1.5 text-[11px] text-[#9E978B] hover:border-rose-500/40 hover:text-rose-300"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                <span>حذف</span>
+                              </button>
+                            )}
                           </div>
                         </article>
                       );
                     })
                   )}
                 </div>
+              )}
+
+              {/* Tab 3: Venues & Seat Layout Management */}
+              {activeTab === 'venues' && (
+                <VenueSeatManager
+                  venues={localVenues}
+                  authToken={token}
+                  mode="organizer"
+                  onUpdated={(payload) => {
+                    if (Array.isArray(payload.venues)) {
+                      setLocalVenues(payload.venues);
+                    }
+                    if (payload.overview) {
+                      setOverview(payload.overview as OrganizerOverviewData);
+                    }
+                    onVenuesChanged?.();
+                    onPerformancesChanged();
+                  }}
+                />
               )}
 
               {/* Tab 3: Attendees & Gate Check-in */}
@@ -1058,7 +1051,7 @@ export function OrganizerDashboard({
                                   </div>
                                 </td>
                                 <td className="px-4 py-3 text-[#B8B2A6]">
-                                  {att.seats.map(formatSeatPersian).join(' ، ')}
+                                  {att.seats.map((s) => formatSeatPersian(s)).join(' ، ')}
                                 </td>
                                 <td className="tabular-nums whitespace-nowrap px-4 py-3 font-semibold text-[#F5F2EB]">
                                   {formatToman(att.totalAmount)}
@@ -1100,256 +1093,29 @@ export function OrganizerDashboard({
         </div>
       )}
 
-      {/* Create New Concert Modal */}
-      {showCreateModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="ثبت اجرای جدید"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-          onClick={() => setShowCreateModal(false)}
-        >
-          <form
-            onSubmit={handleCreatePerformance}
-            className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-white/15 bg-[#141418] p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-5 flex items-center justify-between border-b border-white/10 pb-3">
-              <h4 className="text-base font-bold text-[#F5F2EB]">ثبت کنسرت یا اجرای جدید</h4>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                aria-label="بستن"
-                className="rounded-lg p-1 text-[#9E978B] hover:bg-white/10 hover:text-[#F5F2EB]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs text-[#D0C9BC]">عنوان اجرا</label>
-                <input
-                  type="text"
-                  required
-                  value={newShow.title}
-                  onChange={(e) => setNewShow((p) => ({ ...p, title: e.target.value }))}
-                  placeholder="مثلاً کنسرت بزرگ شب‌های زمستان"
-                  className="w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">سبک / دسته‌بندی</label>
-                <input
-                  type="text"
-                  value={newShow.category}
-                  onChange={(e) => setNewShow((p) => ({ ...p, category: e.target.value }))}
-                  className="w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">نام تالار</label>
-                <input
-                  type="text"
-                  required
-                  value={newShow.venue}
-                  onChange={(e) => setNewShow((p) => ({ ...p, venue: e.target.value }))}
-                  className="w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">تاریخ سانس</label>
-                <input
-                  type="text"
-                  required
-                  value={newShow.dateLabel}
-                  onChange={(e) => setNewShow((p) => ({ ...p, dateLabel: e.target.value }))}
-                  className="w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">ساعت شروع</label>
-                <input
-                  type="text"
-                  required
-                  dir="ltr"
-                  value={newShow.timeLabel}
-                  onChange={(e) => setNewShow((p) => ({ ...p, timeLabel: e.target.value }))}
-                  placeholder="21:00"
-                  className="font-mono-tabular w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-left text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">قیمت جایگاه VIP (تومان)</label>
-                <input
-                  type="number"
-                  required
-                  min={50000}
-                  value={newShow.vipPrice}
-                  onChange={(e) => setNewShow((p) => ({ ...p, vipPrice: e.target.value }))}
-                  className="tabular-nums w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">قیمت همکف استاندارد (تومان)</label>
-                <input
-                  type="number"
-                  required
-                  min={50000}
-                  value={newShow.standardPrice}
-                  onChange={(e) => setNewShow((p) => ({ ...p, standardPrice: e.target.value }))}
-                  className="tabular-nums w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">قیمت بالکن (تومان)</label>
-                <input
-                  type="number"
-                  required
-                  min={50000}
-                  value={newShow.balconyPrice}
-                  onChange={(e) => setNewShow((p) => ({ ...p, balconyPrice: e.target.value }))}
-                  className="tabular-nums w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">تصویر بنر اجرا</label>
-                <select
-                  value={newShow.bannerUrl}
-                  onChange={(e) => setNewShow((p) => ({ ...p, bannerUrl: e.target.value }))}
-                  className="w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                >
-                  {BANNER_OPTIONS.map((opt) => (
-                    <option key={opt.url} value={opt.url}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs text-[#D0C9BC]">توضیحات کوتاه</label>
-                <textarea
-                  rows={2}
-                  value={newShow.description}
-                  onChange={(e) => setNewShow((p) => ({ ...p, description: e.target.value }))}
-                  placeholder="معرفی هنرمندان، نوازندگان و حال‌وهوای اجرا..."
-                  className="w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-white/10 pt-4">
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="rounded-lg border border-white/15 bg-[#1C1C23] px-4 py-2 text-xs font-medium text-[#E5DFD3]"
-              >
-                انصراف
-              </button>
-              <button
-                type="submit"
-                disabled={createLoading}
-                className="rounded-lg bg-[#D4A34C] px-5 py-2 text-xs font-semibold text-[#0E0E11] hover:bg-[#E0B15A] disabled:opacity-60"
-              >
-                {createLoading ? 'در حال ثبت...' : 'انتشار اجرا در سامانه'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Edit Pricing Modal */}
-      {editingShow && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="ویرایش تعرفه اجرا"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-          onClick={() => setEditingShow(null)}
-        >
-          <form
-            onSubmit={handleSavePricing}
-            className="w-full max-w-md rounded-2xl border border-white/15 bg-[#141418] p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-4 flex items-center justify-between">
-              <h4 className="text-sm font-bold text-[#F5F2EB]">
-                ویرایش تعرفه «{editingShow.performance.title}»
-              </h4>
-              <button
-                type="button"
-                onClick={() => setEditingShow(null)}
-                aria-label="بستن"
-                className="rounded-lg p-1 text-[#9E978B] hover:bg-white/10"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">جایگاه ویژه (VIP)</label>
-                <input
-                  type="number"
-                  required
-                  min={50000}
-                  value={editPricing.vip}
-                  onChange={(e) => setEditPricing((p) => ({ ...p, vip: e.target.value }))}
-                  className="tabular-nums w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">همکف استاندارد</label>
-                <input
-                  type="number"
-                  required
-                  min={50000}
-                  value={editPricing.standard}
-                  onChange={(e) => setEditPricing((p) => ({ ...p, standard: e.target.value }))}
-                  className="tabular-nums w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-[#D0C9BC]">بالکن طبقه اول</label>
-                <input
-                  type="number"
-                  required
-                  min={50000}
-                  value={editPricing.balcony}
-                  onChange={(e) => setEditPricing((p) => ({ ...p, balcony: e.target.value }))}
-                  className="tabular-nums w-full rounded-lg border border-white/15 bg-[#0E0E11] px-3.5 py-2 text-sm text-[#F5F2EB] focus:border-[#D4A34C] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingShow(null)}
-                className="rounded-lg border border-white/15 bg-[#1C1C23] px-4 py-2 text-xs text-[#E5DFD3]"
-              >
-                انصراف
-              </button>
-              <button
-                type="submit"
-                disabled={editLoading}
-                className="rounded-lg bg-[#D4A34C] px-4 py-2 text-xs font-semibold text-[#0E0E11] hover:bg-[#E0B15A] disabled:opacity-60"
-              >
-                {editLoading ? 'ذخیره...' : 'ذخیره تعرفه‌ها'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <PerformanceEditorModal
+        isOpen={editorOpen}
+        mode={editorMode}
+        role="organizer"
+        authToken={token}
+        venues={localVenues}
+        initialPerformance={editingPerf}
+        onClose={() => setEditorOpen(false)}
+        onSaved={(payload) => {
+          if (payload.overview) {
+            setOverview(payload.overview as OrganizerOverviewData);
+          }
+          setActiveTab('shows');
+          onPerformancesChanged();
+          setActionMessage({
+            type: 'ok',
+            text:
+              editorMode === 'edit'
+                ? 'مشخصات، سانس‌ها و چیدمان صندلی اجرا با موفقیت بروزرسانی شد.'
+                : 'اجرای جدید با موفقیت ثبت شد و در صفحه اصلی منتشر گردید.',
+          });
+        }}
+      />
     </div>
   );
 }

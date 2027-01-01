@@ -158,13 +158,13 @@ export function TicketRemindersPanel({
       });
       const data = (await res.json()) as { reminder?: ReminderRecord; error?: string };
       if (!res.ok || !data.reminder) {
-        setFeedback({ type: 'err', text: data.error ?? 'ثبت یادآوری پیامکی ناموفق بود.' });
+        setFeedback({ type: 'err', text: data.error ?? 'ثبت یادآوری اجرا ناموفق بود.' });
         return;
       }
       onReminderSaved(data.reminder);
       setFeedback({
         type: 'ok',
-        text: `یادآوری پیامکی برای ${toPersianDigits(hoursBefore)} ساعت قبل از شروع اجرا ثبت شد.`,
+        text: `یادآوری اجرا برای ${toPersianDigits(hoursBefore)} ساعت قبل از شروع اجرا ثبت شد.`,
       });
     } catch {
       setFeedback({ type: 'err', text: 'ارتباط با سرور یادآوری برقرار نشد.' });
@@ -189,7 +189,7 @@ export function TicketRemindersPanel({
         error?: string;
       };
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error ?? 'ارسال پیامک آزمایشی ناموفق بود.' });
+        setFeedback({ type: 'err', text: data.error ?? 'ارسال اعلان آزمایشی ناموفق بود.' });
         return;
       }
       if (data.reminder) {
@@ -202,11 +202,11 @@ export function TicketRemindersPanel({
         type: 'ok',
         text:
           data.deliveryMode === 'sms_gateway'
-            ? 'پیامک آزمایشی یادآوری به شماره شما ارسال شد.'
-            : 'پیش‌نمایش پیامک یادآوری نمایش داده شد.',
+            ? 'اعلان آزمایشی یادآوری به شماره ثبت‌نام‌شده شما ارسال شد.'
+            : 'پیش‌نمایش اعلان یادآوری نمایش داده شد.',
       });
     } catch {
-      setFeedback({ type: 'err', text: 'خطا در ارسال پیامک آزمایشی.' });
+      setFeedback({ type: 'err', text: 'خطا در ارسال اعلان آزمایشی.' });
     } finally {
       setBusy(null);
     }
@@ -227,7 +227,7 @@ export function TicketRemindersPanel({
         error?: string;
       };
       if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error ?? 'لغو یادآوری پیامکی ناموفق بود.' });
+        setFeedback({ type: 'err', text: data.error ?? 'لغو یادآوری اجرا ناموفق بود.' });
         return;
       }
       if (data.reminder && !data.deleted) {
@@ -235,9 +235,9 @@ export function TicketRemindersPanel({
       } else {
         onReminderRemoved(reminderId, ticket.ticketNumber);
       }
-      setFeedback({ type: 'ok', text: 'یادآوری پیامکی این اجرا لغو شد.' });
+      setFeedback({ type: 'ok', text: 'یادآوری این اجرا لغو شد.' });
     } catch {
-      setFeedback({ type: 'err', text: 'خطا در لغو یادآوری پیامکی.' });
+      setFeedback({ type: 'err', text: 'خطا در لغو یادآوری اجرا.' });
     } finally {
       setBusy(null);
     }
@@ -414,7 +414,7 @@ export function TicketRemindersPanel({
         <div className="flex items-center gap-1.5">
           <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[#B8B2A6]" />
           <span>
-            پیامک:{' '}
+            اعلان یادآوری:{' '}
             {smsActive && reminder ? (
               <span className="font-medium text-emerald-400">
                 فعال · {toPersianDigits(reminder.hoursBefore)} ساعت قبل از اجرا
@@ -466,8 +466,8 @@ export function TicketRemindersPanel({
                 {busy === 'sms-save'
                   ? 'در حال ثبت...'
                   : smsActive
-                    ? 'بروزرسانی پیامک'
-                    : 'تنظیم یادآوری پیامکی'}
+                    ? 'بروزرسانی یادآوری'
+                    : 'تنظیم یادآوری اجرا'}
               </span>
             </button>
 
@@ -480,7 +480,7 @@ export function TicketRemindersPanel({
                   className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/15 bg-[#1C1C23] px-3 py-1.5 text-[11px] font-medium text-[#E5DFD3] transition-colors hover:border-[#D4A34C] hover:text-[#D4A34C] disabled:opacity-60"
                 >
                   <Bell className="h-3.5 w-3.5" />
-                  <span>{busy === 'sms-test' ? 'ارسال...' : 'پیامک آزمایشی'}</span>
+                  <span>{busy === 'sms-test' ? 'ارسال...' : 'اعلان آزمایشی'}</span>
                 </button>
                 <button
                   type="button"
@@ -489,7 +489,7 @@ export function TicketRemindersPanel({
                   className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-[#9E978B] transition-colors hover:border-rose-500/50 hover:text-rose-300 disabled:opacity-60"
                 >
                   <Trash2 className="h-3 w-3" />
-                  <span>لغو پیامک</span>
+                  <span>لغو یادآوری</span>
                 </button>
               </>
             )}
@@ -501,7 +501,7 @@ export function TicketRemindersPanel({
             className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#D4A34C]/40 bg-[#D4A34C]/10 px-3 py-1.5 text-[11px] font-medium text-[#D4A34C] transition-colors hover:bg-[#D4A34C]/20"
           >
             <MessageSquare className="h-3.5 w-3.5" />
-            <span>تایید موبایل برای یادآوری پیامکی</span>
+            <span>ثبت‌نام برای یادآوری اجرا</span>
           </button>
         )}
 
@@ -582,7 +582,7 @@ export function TicketRemindersPanel({
                 {confirmAction.kind === 'calendar-create' && 'تایید ثبت رویداد در تقویم گوگل'}
                 {confirmAction.kind === 'calendar-update' && 'تایید بروزرسانی رویداد تقویم گوگل'}
                 {confirmAction.kind === 'calendar-delete' && 'تایید حذف رویداد از تقویم گوگل'}
-                {confirmAction.kind === 'sms-cancel' && 'تایید لغو یادآوری پیامکی'}
+                {confirmAction.kind === 'sms-cancel' && 'تایید لغو یادآوری اجرا'}
               </h4>
               <button
                 type="button"
@@ -598,14 +598,14 @@ export function TicketRemindersPanel({
               <p className="font-semibold text-[#F5F2EB]">{ticket.performanceTitle}</p>
               <p>مکان: {ticket.venue} ({ticket.hallName})</p>
               <p>زمان شروع: {showStartLabel}</p>
-              <p>صندلی‌ها: {ticket.seats.map(formatSeatPersian).join(' ، ')}</p>
+              <p>صندلی‌ها: {ticket.seats.map((s) => formatSeatPersian(s)).join(' ، ')}</p>
               {confirmAction.kind === 'calendar-delete' ? (
                 <p className="pt-1 text-rose-300">
                   این رویداد و هشدار مربوط به آن از تقویم گوگل شما حذف خواهد شد.
                 </p>
               ) : confirmAction.kind === 'sms-cancel' ? (
                 <p className="pt-1 text-rose-300">
-                  ارسال پیامک یادآوری برای شماره {toPersianDigits(ticket.buyerPhone)} لغو می‌شود.
+                  ارسال اعلان یادآوری برای شماره {toPersianDigits(ticket.buyerPhone)} لغو می‌شود.
                 </p>
               ) : (
                 <p className="pt-1 text-[#D4A34C]">
@@ -640,7 +640,7 @@ export function TicketRemindersPanel({
                 {confirmAction.kind === 'calendar-create' && 'ثبت در تقویم گوگل'}
                 {confirmAction.kind === 'calendar-update' && 'ذخیره تغییر در تقویم'}
                 {confirmAction.kind === 'calendar-delete' && 'حذف رویداد'}
-                {confirmAction.kind === 'sms-cancel' && 'لغو یادآوری پیامکی'}
+                {confirmAction.kind === 'sms-cancel' && 'لغو یادآوری اجرا'}
               </button>
             </div>
           </div>

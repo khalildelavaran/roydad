@@ -5,24 +5,61 @@ import express from 'express';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import {
+  BANNER_CATALOG,
   INITIAL_PERFORMANCES,
-  SEATS_PER_ROW,
+  VIP_LOUNGE_LABEL,
+  VIP_LOUNGE_PRICE_PER_SEAT,
+  buildPerformanceImageAlt,
+  evaluatePromoCode,
   formatSeatPersian,
-  getRowTier,
+  getSeatLayoutMetrics,
+  getSeatTierFromId,
+  isValidSeatIdForLayout,
+  normalizePromoCode,
+  normalizeSeatLayout,
+  resolveSubjectBanner,
   resolveTicketSchedule,
   toPersianDigits,
 } from './src/data/performances.ts';
+import {
+  BRAND_NAME,
+  DEFAULT_SEEDED_VENUES,
+  DEFAULT_SHARE_IMAGE,
+  INDEXNOW_KEY,
+  absoluteAssetUrl,
+  buildCatalogFeedJson,
+  buildEventCanonicalUrl,
+  buildFullJsonLdGraph,
+  buildJsonFeed11,
+  buildLlmsFullTxt,
+  buildLlmsTxt,
+  buildPerformanceEventSchema,
+  buildRobotsTxt,
+  buildRssXml,
+  buildSitemapXml,
+  buildSsrSemanticSnapshotHtml,
+  buildVenueCanonicalUrl,
+  buildVenuePlaceSchema,
+  evaluateSeoAioGeoAudit,
+  findVenueMeta,
+  formatSeoTitle,
+  resolvePublicImagePath,
+  trimDescriptionAtWord,
+} from './src/utils/seoSchema.ts';
 import type {
   AdminAnalyticsData,
   AdminOrganizerRow,
   AdminPerformanceRow,
   BuyerRegistration,
+  ManagedVenue,
   OrganizerAttendee,
   OrganizerOverviewData,
   OrganizerPerformanceStat,
   OrganizerProfile,
   Performance,
+  PerformanceSession,
   ReminderRecord,
+  SeatLayoutConfig,
   SeatTier,
   TicketRecord,
   TransactionRecord,
@@ -38,6 +75,8 @@ const SIGNING_SECRET =
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'venue_store.json');
+const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads', 'events');
+const UPLOADED_BANNER_REGEX = /^\/uploads\/events\/[a-z0-9-]+-\d+-[a-z0-9]+\.(jpg|png|webp)$/;
 
 interface StoredBuyerProfile extends BuyerRegistration {
   updatedAtIso: string;
@@ -55,12 +94,26 @@ interface StoredOrganizer extends OrganizerProfile {
 }
 
 interface PerformanceOverride {
+  title?: string;
+  subtitle?: string;
+  category?: string;
+  venue?: string;
+  hallName?: string;
+  dateLabel?: string;
+  timeLabel?: string;
+  duration?: string;
+  directorOrMaestro?: string;
+  description?: string;
+  bannerUrl?: string;
+  bannerAlt?: string;
+  sessions?: PerformanceSession[];
   isActive?: boolean;
   pricing?: {
     vip: number;
     standard: number;
     balcony: number;
   };
+  seatLayout?: SeatLayoutConfig;
   organizerId?: string;
   organizerName?: string;
 }
@@ -74,6 +127,10 @@ interface VenueStore {
   organizers: StoredOrganizer[];
   customPerformances: Performance[];
   performanceOverrides: Record<string, PerformanceOverride>;
+  deletedPerformanceIds: string[];
+  customVenues: ManagedVenue[];
+  venueOverrides: Record<string, Partial<ManagedVenue>>;
+  deletedVenueIds: string[];
   checkedInTickets: Record<string, string>;
   adminAuth?: StoredAdminAuth;
 }
@@ -99,6 +156,15 @@ function loadStore(): VenueStore {
           parsed.performanceOverrides && typeof parsed.performanceOverrides === 'object'
             ? parsed.performanceOverrides
             : {},
+        deletedPerformanceIds: Array.isArray(parsed.deletedPerformanceIds)
+          ? parsed.deletedPerformanceIds
+          : [],
+        customVenues: Array.isArray(parsed.customVenues) ? parsed.customVenues : [],
+        venueOverrides:
+          parsed.venueOverrides && typeof parsed.venueOverrides === 'object'
+            ? parsed.venueOverrides
+            : {},
+        deletedVenueIds: Array.isArray(parsed.deletedVenueIds) ? parsed.deletedVenueIds : [],
         checkedInTickets:
           parsed.checkedInTickets && typeof parsed.checkedInTickets === 'object'
             ? parsed.checkedInTickets
@@ -123,6 +189,10 @@ function loadStore(): VenueStore {
     organizers: [],
     customPerformances: [],
     performanceOverrides: {},
+    deletedPerformanceIds: [],
+    customVenues: [],
+    venueOverrides: {},
+    deletedVenueIds: [],
     checkedInTickets: {},
   };
 }
@@ -238,13 +308,46 @@ function verifyAdminToken(token: string): boolean {
   }
 }
 
-const ALLOWED_BANNER_PATHS = new Set([
-  '/src/assets/images/hero_symphony_concert_1797461400139.jpg',
-  '/src/assets/images/banner_persian_traditional_1797461399557.jpg',
-  '/src/assets/images/banner_theatrical_drama_1797461400620.jpg',
-  '/src/assets/images/banner_piano_recital_1797461400070.jpg',
-  '/src/assets/images/venue_grand_hall_1797461400736.jpg',
-]);
+const ALLOWED_BANNER_PATHS = new Set(BANNER_CATALOG.map((b) => b.url));
+
+function isAllowedBannerUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return ALLOWED_BANNER_PATHS.has(trimmed) || UPLOADED_BANNER_REGEX.test(trimmed);
+}
+
+function detectImageExtension(buf: Buffer, declaredMime: string): 'jpg' | 'png' | 'webp' | null {
+  if (buf.length < 12) return null;
+  if (declaredMime === 'image/jpeg' && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'jpg';
+  }
+  if (
+    declaredMime === 'image/png' &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47
+  ) {
+    return 'png';
+  }
+  if (
+    declaredMime === 'image/webp' &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
+
+function buildSafeBannerSlug(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36);
+  return cleaned || 'event-poster';
+}
 
 const organizerAuthAttempts = new Map<string, { count: number; windowStart: number }>();
 
@@ -253,19 +356,201 @@ function maskPhone(phone: string): string {
   return `${phone.slice(0, 4)}***${phone.slice(-4)}`;
 }
 
+function getAllVenues(): ManagedVenue[] {
+  const deletedSet = new Set(store.deletedVenueIds);
+  const combined = [...DEFAULT_SEEDED_VENUES, ...store.customVenues].filter(
+    (v) => !deletedSet.has(v.id),
+  );
+  return combined.map((venue) => {
+    const ov = store.venueOverrides[venue.id];
+    const merged: ManagedVenue = ov ? { ...venue, ...ov } : { ...venue };
+    const normalizedLayout = normalizeSeatLayout(merged.seatLayout);
+    const metrics = getSeatLayoutMetrics(normalizedLayout);
+    return {
+      ...merged,
+      seatLayout: normalizedLayout,
+      totalSeats: metrics.totalSeats,
+      blockCount: metrics.blockCount,
+      capacity:
+        typeof merged.capacity === 'number' && merged.capacity > 0
+          ? merged.capacity
+          : metrics.totalSeats,
+    };
+  });
+}
+
 function getAllPerformances(): Performance[] {
-  const combined = [...INITIAL_PERFORMANCES, ...store.customPerformances];
+  const deletedSet = new Set(store.deletedPerformanceIds);
+  const combined = [...store.customPerformances, ...INITIAL_PERFORMANCES].filter(
+    (p) => !deletedSet.has(p.id),
+  );
   return combined.map((perf) => {
     const ov = store.performanceOverrides[perf.id];
     if (!ov) return perf;
     return {
       ...perf,
+      title: ov.title ?? perf.title,
+      subtitle: ov.subtitle ?? perf.subtitle,
+      category: ov.category ?? perf.category,
+      venue: ov.venue ?? perf.venue,
+      hallName: ov.hallName ?? perf.hallName,
+      dateLabel: ov.dateLabel ?? perf.dateLabel,
+      timeLabel: ov.timeLabel ?? perf.timeLabel,
+      duration: ov.duration ?? perf.duration,
+      directorOrMaestro: ov.directorOrMaestro ?? perf.directorOrMaestro,
+      description: ov.description ?? perf.description,
+      bannerUrl: ov.bannerUrl ?? perf.bannerUrl,
+      bannerAlt: ov.bannerAlt ?? perf.bannerAlt,
+      sessions: Array.isArray(ov.sessions) && ov.sessions.length > 0 ? ov.sessions : perf.sessions,
       isActive: typeof ov.isActive === 'boolean' ? ov.isActive : perf.isActive,
       pricing: ov.pricing ? { ...ov.pricing } : perf.pricing,
+      seatLayout: ov.seatLayout ? normalizeSeatLayout(ov.seatLayout) : perf.seatLayout,
       organizerId: ov.organizerId ?? perf.organizerId,
       organizerName: ov.organizerName ?? perf.organizerName,
     };
   });
+}
+
+function sanitizeSessionsInput(
+  rawSessions: unknown,
+  fallbackDateLabel: string,
+  fallbackTimeLabel: string,
+  durationMinutes: number,
+  totalSeatsPerSession: number,
+): PerformanceSession[] {
+  const list = Array.isArray(rawSessions) ? rawSessions : [];
+  const cleaned: PerformanceSession[] = [];
+  for (let i = 0; i < Math.min(list.length, 8); i += 1) {
+    const item = list[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== 'object') continue;
+    const dLabel = typeof item.dateLabel === 'string' ? item.dateLabel.trim() : '';
+    const tLabel = typeof item.timeLabel === 'string' ? item.timeLabel.trim() : '';
+    if (!dLabel || !tLabel) continue;
+    const id =
+      typeof item.id === 'string' && /^[a-zA-Z0-9_-]{1,24}$/.test(item.id.trim())
+        ? item.id.trim()
+        : `s${i + 1}`;
+    const startDate = new Date(Date.now() + (14 + i * 2) * 24 * 60 * 60_000);
+    const parsedTime = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(normalizeDigits(tLabel));
+    if (parsedTime) {
+      startDate.setUTCHours(Number(parsedTime[1]) - 3, Number(parsedTime[2]) - 30, 0, 0);
+    }
+    cleaned.push({
+      id,
+      dateLabel: dLabel.slice(0, 64),
+      timeLabel: tLabel.slice(0, 16),
+      remainingEstimate: totalSeatsPerSession,
+      startIso:
+        typeof item.startIso === 'string' && !Number.isNaN(Date.parse(item.startIso))
+          ? item.startIso
+          : startDate.toISOString(),
+      durationMinutes,
+    });
+  }
+  if (cleaned.length > 0) return cleaned;
+
+  const startDate = new Date(Date.now() + 14 * 24 * 60 * 60_000);
+  const parsedTime = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(normalizeDigits(fallbackTimeLabel));
+  if (parsedTime) {
+    startDate.setUTCHours(Number(parsedTime[1]) - 3, Number(parsedTime[2]) - 30, 0, 0);
+  }
+  return [
+    {
+      id: 's1',
+      dateLabel: fallbackDateLabel.slice(0, 64),
+      timeLabel: fallbackTimeLabel.slice(0, 16),
+      remainingEstimate: totalSeatsPerSession,
+      startIso: startDate.toISOString(),
+      durationMinutes,
+    },
+  ];
+}
+
+function buildValidatedVenue(
+  body: Record<string, unknown>,
+  existing?: ManagedVenue,
+): { venue?: ManagedVenue; error?: string } {
+  const name = typeof body.name === 'string' ? body.name.trim() : existing?.name ?? '';
+  const city = typeof body.city === 'string' ? body.city.trim() : existing?.city ?? '';
+  const region = typeof body.region === 'string' ? body.region.trim() : existing?.region || city;
+  const district = typeof body.district === 'string' ? body.district.trim() : existing?.district ?? '';
+  const postalCode =
+    typeof body.postalCode === 'string' && body.postalCode.trim()
+      ? normalizeDigits(body.postalCode).slice(0, 12)
+      : existing?.postalCode || '1133913111';
+  const address =
+    typeof body.address === 'string'
+      ? body.address.trim()
+      : existing?.address ?? '';
+  const summary =
+    typeof body.summary === 'string'
+      ? body.summary.trim()
+      : existing?.summary ?? '';
+  const accessibility =
+    typeof body.accessibility === 'string' && body.accessibility.trim()
+      ? body.accessibility.trim()
+      : existing?.accessibility || 'دسترسی استاندارد و راهنمای ورود مهمانان';
+
+  const rawLat = Number(body.latitude);
+  const rawLng = Number(body.longitude);
+  const latitude = Number.isFinite(rawLat) && rawLat >= 20 && rawLat <= 45 ? rawLat : existing?.latitude ?? 35.6989;
+  const longitude = Number.isFinite(rawLng) && rawLng >= 40 && rawLng <= 66 ? rawLng : existing?.longitude ?? 51.4094;
+
+  const rawHalls = Array.isArray(body.halls)
+    ? body.halls.map((h) => (typeof h === 'string' ? h.trim() : '')).filter(Boolean)
+    : typeof body.hallsText === 'string'
+      ? body.hallsText
+          .split(/[،,\n]/)
+          .map((h) => h.trim())
+          .filter(Boolean)
+      : existing?.halls ?? [];
+  const halls = rawHalls.length > 0 ? rawHalls.slice(0, 10) : [`سالن اصلی ${name || 'تالار'}`];
+
+  if (name.length < 2 || name.length > 80) {
+    return { error: 'نام سالن باید بین ۲ تا ۸۰ کاراکتر باشد.' };
+  }
+  if (city.length < 2 || city.length > 40) {
+    return { error: 'نام شهر برگزاری را وارد کنید.' };
+  }
+
+  const seatLayout = normalizeSeatLayout(
+    body.seatLayout && typeof body.seatLayout === 'object'
+      ? (body.seatLayout as Partial<SeatLayoutConfig>)
+      : existing?.seatLayout,
+  );
+  const metrics = getSeatLayoutMetrics(seatLayout);
+  const requestedCap = Number(body.capacity);
+  const capacity =
+    Number.isFinite(requestedCap) && requestedCap > 0
+      ? Math.round(requestedCap)
+      : metrics.totalSeats;
+
+  const id =
+    existing?.id ??
+    `venue-${Date.now()}-${crypto.randomInt(100, 999)}`;
+
+  return {
+    venue: {
+      id,
+      name,
+      city,
+      region: region || city,
+      district: district || city,
+      postalCode,
+      address: address || `${city}، ${name}`,
+      latitude,
+      longitude,
+      capacity,
+      accessibility,
+      summary: summary || `${name} در شهر ${city} با چیدمان استاندارد ${toPersianDigits(metrics.totalSeats)} صندلی.`,
+      halls,
+      seatLayout,
+      isSeeded: existing?.isSeeded ?? false,
+      updatedAtIso: new Date().toISOString(),
+      totalSeats: metrics.totalSeats,
+      blockCount: metrics.blockCount,
+    },
+  };
 }
 
 function signOrganizerToken(organizerId: string): string {
@@ -330,13 +615,6 @@ function computeOrganizerOverview(organizer: StoredOrganizer): OrganizerOverview
   const mine = allPerfs.filter((p) => p.organizerId === organizer.id);
   const myIds = new Set(mine.map((p) => p.id));
 
-  const totalSeatsPerSession = 10 * SEATS_PER_ROW;
-  const tierCapPerSession: Record<SeatTier, number> = {
-    vip: 3 * SEATS_PER_ROW,
-    standard: 4 * SEATS_PER_ROW,
-    balcony: 3 * SEATS_PER_ROW,
-  };
-
   let totalSeatsCapacity = 0;
   let totalBookedSeats = 0;
   let totalCombinedRevenue = 0;
@@ -353,6 +631,10 @@ function computeOrganizerOverview(organizer: StoredOrganizer): OrganizerOverview
   const performanceStats: OrganizerPerformanceStat[] = [];
 
   for (const perf of mine) {
+    const metrics = getSeatLayoutMetrics(perf.seatLayout);
+    const totalSeatsPerSession = Math.max(1, metrics.totalSeats);
+    const tierCapPerSession = metrics.tierCounts;
+
     let perfTotal = 0;
     let perfBooked = 0;
     let perfCombinedRevenue = 0;
@@ -361,9 +643,7 @@ function computeOrganizerOverview(organizer: StoredOrganizer): OrganizerOverview
     for (const session of perf.sessions) {
       const bookedList = getBookedSeatsForSession(perf.id, session.id);
       for (const seatId of bookedList) {
-        const m = /^R(\d+)-S(\d+)$/.exec(seatId);
-        const rowNum = m ? Number(m[1]) : 5;
-        const { tier } = getRowTier(rowNum);
+        const { tier } = getSeatTierFromId(seatId, metrics.layout);
         tierTotals[tier].bookedSeats += 1;
         perfCombinedRevenue += Math.round(perf.pricing[tier] * 1.09);
       }
@@ -473,13 +753,18 @@ function computeOrganizerOverview(organizer: StoredOrganizer): OrganizerOverview
 function computeAdminManagement(): {
   performances: AdminPerformanceRow[];
   organizers: AdminOrganizerRow[];
+  venues: ManagedVenue[];
+  hasSeededDemosActive: boolean;
 } {
   const allPerfs = getAllPerformances();
-  const totalSeatsPerSession = 10 * SEATS_PER_ROW;
   const orgRevenue = new Map<string, number>();
   const orgPerfCount = new Map<string, number>();
+  const deletedSet = new Set(store.deletedPerformanceIds);
+  const hasSeededDemosActive = INITIAL_PERFORMANCES.some((p) => !deletedSet.has(p.id));
 
   const performances: AdminPerformanceRow[] = allPerfs.map((perf) => {
+    const metrics = getSeatLayoutMetrics(perf.seatLayout);
+    const totalSeatsPerSession = Math.max(1, metrics.totalSeats);
     let totalSeats = 0;
     let bookedSeats = 0;
     let revenue = 0;
@@ -489,9 +774,7 @@ function computeAdminManagement(): {
       totalSeats += totalSeatsPerSession;
       bookedSeats += bookedList.length;
       for (const seatId of bookedList) {
-        const m = /^R(\d+)-S(\d+)$/.exec(seatId);
-        const rowNum = m ? Number(m[1]) : 5;
-        const { tier } = getRowTier(rowNum);
+        const { tier } = getSeatTierFromId(seatId, metrics.layout);
         revenue += Math.round(perf.pricing[tier] * 1.09);
       }
     }
@@ -515,6 +798,7 @@ function computeAdminManagement(): {
       occupancyPct: totalSeats > 0 ? Number(((bookedSeats / totalSeats) * 100).toFixed(1)) : 0,
       revenue,
       pricing: perf.pricing,
+      performance: perf,
     };
   });
 
@@ -530,7 +814,7 @@ function computeAdminManagement(): {
     createdAtIso: org.createdAtIso,
   }));
 
-  return { performances, organizers };
+  return { performances, organizers, venues: getAllVenues(), hasSeededDemosActive };
 }
 
 function shortPerformanceTitle(title: string): string {
@@ -543,12 +827,6 @@ function shortPerformanceTitle(title: string): string {
 
 function computeAdminAnalytics(daysWindow: number): AdminAnalyticsData {
   const safeDays = daysWindow === 7 || daysWindow === 30 ? daysWindow : 14;
-  const totalSeatsPerSession = 10 * SEATS_PER_ROW; // 140
-  const tierCapacityPerSession: Record<SeatTier, number> = {
-    vip: 3 * SEATS_PER_ROW, // 42
-    standard: 4 * SEATS_PER_ROW, // 56
-    balcony: 3 * SEATS_PER_ROW, // 42
-  };
 
   let totalSeatsCapacity = 0;
   let totalBookedSeats = 0;
@@ -563,25 +841,126 @@ function computeAdminAnalytics(daysWindow: number): AdminAnalyticsData {
   const occupancyByPerformance: AdminAnalyticsData['occupancyByPerformance'] = [];
   const occupancyBySession: AdminAnalyticsData['occupancyBySession'] = [];
 
-  for (const perf of getAllPerformances()) {
+  const allPerfs = getAllPerformances();
+  const perfCategoryById = new Map<string, string>();
+  const categoriesSet = new Set<string>();
+  const sessionMonthBuckets = new Map<string, { label: string; sortTs: number; totalRevenue: number; byCategory: Record<string, number> }>();
+  const categoryCombinedTotals = new Map<string, { revenue: number; bookedSeats: number }>();
+
+  const persianMonthFormatter = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+    year: 'numeric',
+    month: 'short',
+    timeZone: 'Asia/Tehran',
+  });
+  const persianKeyFormatter = new Intl.DateTimeFormat('en-US-u-ca-persian', {
+    year: 'numeric',
+    month: 'numeric',
+    timeZone: 'Asia/Tehran',
+  });
+
+  const getMonthBucketMeta = (date: Date): { key: string; label: string; sortTs: number } => {
+    const keyParts = persianKeyFormatter.formatToParts(date);
+    const numYear = Number((keyParts.find((p) => p.type === 'year')?.value ?? '').replace(/\D/g, ''));
+    const numMonth = Number((keyParts.find((p) => p.type === 'month')?.value ?? '').replace(/\D/g, ''));
+    const parts = persianMonthFormatter.formatToParts(date);
+    const yearPart = parts.find((p) => p.type === 'year')?.value ?? String(date.getFullYear());
+    const monthPart = parts.find((p) => p.type === 'month')?.value ?? '';
+    const key =
+      numYear > 0 && numMonth > 0
+        ? `${numYear}-${String(numMonth).padStart(2, '0')}`
+        : `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+    const label = `${monthPart} ${yearPart}`.trim() || date.toLocaleDateString('fa-IR', { year: 'numeric', month: 'short' });
+    const sortTs =
+      numYear > 0 && numMonth > 0
+        ? numYear * 100 + numMonth
+        : date.getUTCFullYear() * 100 + (date.getUTCMonth() + 1);
+    return { key, label, sortTs };
+  };
+
+  const DEFAULT_COMMISSION_RATE_PCT = 5;
+  const onlineByPerf = new Map<
+    string,
+    { orders: number; seats: number; base: number; tax: number; gross: number }
+  >();
+  for (const ticket of store.tickets) {
+    const prev = onlineByPerf.get(ticket.performanceId) ?? {
+      orders: 0,
+      seats: 0,
+      base: 0,
+      tax: 0,
+      gross: 0,
+    };
+    const safeBase =
+      ticket.subtotal > 0
+        ? ticket.subtotal
+        : ticket.seatDetails.reduce((s, d) => s + d.price, 0);
+    const safeTax =
+      ticket.taxAmount >= 0 && ticket.subtotal > 0
+        ? ticket.taxAmount
+        : Math.max(0, ticket.totalAmount - safeBase);
+    prev.orders += 1;
+    prev.seats += ticket.seats.length;
+    prev.base += safeBase;
+    prev.tax += safeTax;
+    prev.gross += safeBase + safeTax;
+    onlineByPerf.set(ticket.performanceId, prev);
+  }
+  const revenueBreakdownRows: AdminAnalyticsData['revenueBreakdown']['rows'] = [];
+
+  for (const perf of allPerfs) {
+    const metrics = getSeatLayoutMetrics(perf.seatLayout);
+    const totalSeatsPerSession = Math.max(1, metrics.totalSeats);
+    const tierCapacityPerSession = metrics.tierCounts;
+
+    perfCategoryById.set(perf.id, perf.category);
+    categoriesSet.add(perf.category);
     let perfTotal = 0;
     let perfBooked = 0;
     let perfRevenue = 0;
+    let perfBaseSubtotal = 0;
+    let perfTaxAmount = 0;
 
     for (const session of perf.sessions) {
       const bookedList = getBookedSeatsForSession(perf.id, session.id);
       const sessionTierBooked: Record<SeatTier, number> = { vip: 0, standard: 0, balcony: 0 };
+      let sessionRevenue = 0;
 
       for (const seatId of bookedList) {
-        const match = /^R(\d+)-S(\d+)$/.exec(seatId);
-        const rowNum = match ? Number(match[1]) : 5;
-        const { tier } = getRowTier(rowNum);
-        const priceWithTax = Math.round(perf.pricing[tier] * 1.09);
+        const { tier } = getSeatTierFromId(seatId, metrics.layout);
+        const basePrice = perf.pricing[tier];
+        const seatTax = Math.round(basePrice * 0.09);
+        const priceWithTax = basePrice + seatTax;
         sessionTierBooked[tier] += 1;
         tierTotals[tier].bookedSeats += 1;
         tierTotals[tier].revenue += priceWithTax;
+        perfBaseSubtotal += basePrice;
+        perfTaxAmount += seatTax;
         perfRevenue += priceWithTax;
+        sessionRevenue += priceWithTax;
       }
+
+      const sessionDate = session.startIso ? new Date(session.startIso) : new Date();
+      if (!Number.isNaN(sessionDate.getTime())) {
+        const meta = getMonthBucketMeta(sessionDate);
+        const existingMonth = sessionMonthBuckets.get(meta.key) ?? {
+          label: meta.label,
+          sortTs: meta.sortTs,
+          totalRevenue: 0,
+          byCategory: {},
+        };
+        existingMonth.totalRevenue += sessionRevenue;
+        existingMonth.byCategory[perf.category] =
+          (existingMonth.byCategory[perf.category] ?? 0) + sessionRevenue;
+        sessionMonthBuckets.set(meta.key, existingMonth);
+      }
+
+      const existingCatCombined = categoryCombinedTotals.get(perf.category) ?? {
+        revenue: 0,
+        bookedSeats: 0,
+      };
+      existingCatCombined.revenue += sessionRevenue;
+      existingCatCombined.bookedSeats += bookedList.length;
+      categoryCombinedTotals.set(perf.category, existingCatCombined);
 
       tierTotals.vip.totalSeats += tierCapacityPerSession.vip;
       tierTotals.standard.totalSeats += tierCapacityPerSession.standard;
@@ -599,15 +978,56 @@ function computeAdminAnalytics(daysWindow: number): AdminAnalyticsData {
         totalSeats: totalSeatsPerSession,
         bookedSeats: bookedList.length,
         occupancyPct: Number(((bookedList.length / totalSeatsPerSession) * 100).toFixed(1)),
-        vipPct: Number(((sessionTierBooked.vip / tierCapacityPerSession.vip) * 100).toFixed(1)),
-        standardPct: Number(((sessionTierBooked.standard / tierCapacityPerSession.standard) * 100).toFixed(1)),
-        balconyPct: Number(((sessionTierBooked.balcony / tierCapacityPerSession.balcony) * 100).toFixed(1)),
+        vipPct: tierCapacityPerSession.vip > 0 ? Number(((sessionTierBooked.vip / tierCapacityPerSession.vip) * 100).toFixed(1)) : 0,
+        standardPct: tierCapacityPerSession.standard > 0 ? Number(((sessionTierBooked.standard / tierCapacityPerSession.standard) * 100).toFixed(1)) : 0,
+        balconyPct: tierCapacityPerSession.balcony > 0 ? Number(((sessionTierBooked.balcony / tierCapacityPerSession.balcony) * 100).toFixed(1)) : 0,
       });
     }
 
     totalSeatsCapacity += perfTotal;
     totalBookedSeats += perfBooked;
     totalCombinedSeatsRevenue += perfRevenue;
+
+    const vatCore6 = Math.round((perfTaxAmount * 6) / 9);
+    const duties3 = Math.max(0, perfTaxAmount - vatCore6);
+    const commissionAmount = Math.round(
+      (perfBaseSubtotal * DEFAULT_COMMISSION_RATE_PCT) / 100,
+    );
+    const netOrganizerPayout = Math.max(0, perfBaseSubtotal - commissionAmount);
+    const onlineStats = onlineByPerf.get(perf.id) ?? {
+      orders: 0,
+      seats: 0,
+      base: 0,
+      tax: 0,
+      gross: 0,
+    };
+    const onlineVatCore6 = Math.round((onlineStats.tax * 6) / 9);
+    const onlineDuties3 = Math.max(0, onlineStats.tax - onlineVatCore6);
+
+    revenueBreakdownRows.push({
+      performanceId: perf.id,
+      title: perf.title,
+      shortTitle: shortPerformanceTitle(perf.title),
+      category: perf.category,
+      venue: perf.venue,
+      sessionsCount: perf.sessions.length,
+      bookedSeats: perfBooked,
+      totalSeats: perfTotal,
+      baseSubtotal: perfBaseSubtotal,
+      vatCore6,
+      duties3,
+      taxAmount: perfTaxAmount,
+      grossRevenue: perfRevenue,
+      commissionAmount,
+      netOrganizerPayout,
+      onlineOrdersCount: onlineStats.orders,
+      onlineSeats: onlineStats.seats,
+      onlineBaseSubtotal: onlineStats.base,
+      onlineVatCore6,
+      onlineDuties3,
+      onlineTaxAmount: onlineStats.tax,
+      onlineGrossRevenue: onlineStats.gross,
+    });
 
     occupancyByPerformance.push({
       performanceId: perf.id,
@@ -682,6 +1102,156 @@ function computeAdminAnalytics(daysWindow: number): AdminAnalyticsData {
   const paymentSuccessRatePct =
     totalTxAttempts > 0 ? Number(((totalSucceeded / totalTxAttempts) * 100).toFixed(1)) : 100;
 
+  // Build real monthly category breakdown by online purchase date (last 6 months)
+  const purchaseMonthBuckets = new Map<string, { label: string; sortTs: number; totalRevenue: number; byCategory: Record<string, number> }>();
+  const categoryOnlineTotals = new Map<string, { revenue: number; bookedSeats: number }>();
+
+  const cursor = new Date();
+  let guard = 0;
+  while (purchaseMonthBuckets.size < 6 && guard < 40) {
+    const meta = getMonthBucketMeta(cursor);
+    if (!purchaseMonthBuckets.has(meta.key)) {
+      purchaseMonthBuckets.set(meta.key, {
+        label: meta.label,
+        sortTs: meta.sortTs,
+        totalRevenue: 0,
+        byCategory: {},
+      });
+    }
+    cursor.setUTCDate(cursor.getUTCDate() - 10);
+    guard += 1;
+  }
+
+  for (const ticket of store.tickets) {
+    const cat = perfCategoryById.get(ticket.performanceId) ?? 'سایر اجراها';
+    categoriesSet.add(cat);
+
+    const existingCatOnline = categoryOnlineTotals.get(cat) ?? { revenue: 0, bookedSeats: 0 };
+    existingCatOnline.revenue += ticket.totalAmount;
+    existingCatOnline.bookedSeats += ticket.seats.length;
+    categoryOnlineTotals.set(cat, existingCatOnline);
+
+    const dt = new Date(ticket.createdAtIso);
+    if (Number.isNaN(dt.getTime())) continue;
+    const meta = getMonthBucketMeta(dt);
+    const bucket = purchaseMonthBuckets.get(meta.key) ?? {
+      label: meta.label,
+      sortTs: meta.sortTs,
+      totalRevenue: 0,
+      byCategory: {},
+    };
+    bucket.totalRevenue += ticket.totalAmount;
+    bucket.byCategory[cat] = (bucket.byCategory[cat] ?? 0) + ticket.totalAmount;
+    purchaseMonthBuckets.set(meta.key, bucket);
+  }
+
+  const categories = Array.from(categoriesSet);
+
+  const normalizeMonthPoint = (
+    monthKey: string,
+    v: { label: string; totalRevenue: number; byCategory: Record<string, number> },
+  ) => {
+    const byCategory: Record<string, number> = {};
+    for (const cat of categories) {
+      byCategory[cat] = v.byCategory[cat] ?? 0;
+    }
+    return {
+      monthKey,
+      label: v.label,
+      totalRevenue: v.totalRevenue,
+      byCategory,
+    };
+  };
+
+  const bySessionMonth = Array.from(sessionMonthBuckets.entries())
+    .sort((a, b) => a[1].sortTs - b[1].sortTs)
+    .map(([key, val]) => normalizeMonthPoint(key, val));
+
+  const byPurchaseMonth = Array.from(purchaseMonthBuckets.entries())
+    .sort((a, b) => a[1].sortTs - b[1].sortTs)
+    .slice(-6)
+    .map(([key, val]) => normalizeMonthPoint(key, val));
+
+  const totalCatCombinedRev = Array.from(categoryCombinedTotals.values()).reduce(
+    (s, x) => s + x.revenue,
+    0,
+  );
+  const totalCatOnlineRev = Array.from(categoryOnlineTotals.values()).reduce(
+    (s, x) => s + x.revenue,
+    0,
+  );
+
+  const categoryTotalsCombined = categories
+    .map((category) => {
+      const entry = categoryCombinedTotals.get(category) ?? { revenue: 0, bookedSeats: 0 };
+      return {
+        category,
+        revenue: entry.revenue,
+        bookedSeats: entry.bookedSeats,
+        sharePct:
+          totalCatCombinedRev > 0
+            ? Number(((entry.revenue / totalCatCombinedRev) * 100).toFixed(1))
+            : 0,
+      };
+    })
+    .sort((a, b) => b.revenue - a.revenue);
+
+  const categoryTotalsOnline = categories
+    .map((category) => {
+      const entry = categoryOnlineTotals.get(category) ?? { revenue: 0, bookedSeats: 0 };
+      return {
+        category,
+        revenue: entry.revenue,
+        bookedSeats: entry.bookedSeats,
+        sharePct:
+          totalCatOnlineRev > 0
+            ? Number(((entry.revenue / totalCatOnlineRev) * 100).toFixed(1))
+            : 0,
+      };
+    })
+    .sort((a, b) => b.revenue - a.revenue);
+
+  const revenueTotals = revenueBreakdownRows.reduce(
+    (acc, r) => ({
+      sessionsCount: acc.sessionsCount + r.sessionsCount,
+      bookedSeats: acc.bookedSeats + r.bookedSeats,
+      totalSeats: acc.totalSeats + r.totalSeats,
+      baseSubtotal: acc.baseSubtotal + r.baseSubtotal,
+      vatCore6: acc.vatCore6 + r.vatCore6,
+      duties3: acc.duties3 + r.duties3,
+      taxAmount: acc.taxAmount + r.taxAmount,
+      grossRevenue: acc.grossRevenue + r.grossRevenue,
+      commissionAmount: acc.commissionAmount + r.commissionAmount,
+      netOrganizerPayout: acc.netOrganizerPayout + r.netOrganizerPayout,
+      onlineOrdersCount: acc.onlineOrdersCount + r.onlineOrdersCount,
+      onlineSeats: acc.onlineSeats + r.onlineSeats,
+      onlineBaseSubtotal: acc.onlineBaseSubtotal + r.onlineBaseSubtotal,
+      onlineVatCore6: acc.onlineVatCore6 + r.onlineVatCore6,
+      onlineDuties3: acc.onlineDuties3 + r.onlineDuties3,
+      onlineTaxAmount: acc.onlineTaxAmount + r.onlineTaxAmount,
+      onlineGrossRevenue: acc.onlineGrossRevenue + r.onlineGrossRevenue,
+    }),
+    {
+      sessionsCount: 0,
+      bookedSeats: 0,
+      totalSeats: 0,
+      baseSubtotal: 0,
+      vatCore6: 0,
+      duties3: 0,
+      taxAmount: 0,
+      grossRevenue: 0,
+      commissionAmount: 0,
+      netOrganizerPayout: 0,
+      onlineOrdersCount: 0,
+      onlineSeats: 0,
+      onlineBaseSubtotal: 0,
+      onlineVatCore6: 0,
+      onlineDuties3: 0,
+      onlineTaxAmount: 0,
+      onlineGrossRevenue: 0,
+    },
+  );
+
   return {
     daysWindow: safeDays,
     generatedAtIso: new Date().toISOString(),
@@ -725,6 +1295,19 @@ function computeAdminAnalytics(daysWindow: number): AdminAnalyticsData {
       buyerName: t.buyerName,
       createdAtIso: t.createdAtIso,
     })),
+    monthlyCategoryBreakdown: {
+      categories,
+      bySessionMonth,
+      byPurchaseMonth,
+      categoryTotalsCombined,
+      categoryTotalsOnline,
+    },
+    revenueBreakdown: {
+      defaultCommissionRatePct: DEFAULT_COMMISSION_RATE_PCT,
+      vatRatePct: 9,
+      rows: revenueBreakdownRows,
+      totals: revenueTotals,
+    },
   };
 }
 
@@ -875,15 +1458,100 @@ async function sendKavenegarSms(receptor: string, message: string): Promise<bool
 }
 
 async function startServer() {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   const app = express();
   app.use(express.json({ limit: '100kb' }));
+  app.use(
+    '/uploads/events',
+    (_req, res, next) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      next();
+    },
+    express.static(UPLOADS_DIR, {
+      maxAge: '365d',
+      immutable: true,
+      index: false,
+      dotfiles: 'ignore',
+    }),
+  );
+
+  app.post(
+    '/api/uploads/banner',
+    express.json({ limit: '8mb' }),
+    (req, res) => {
+      const token = extractBearerToken(req);
+      const isAuthed = verifyAdminToken(token) || Boolean(verifyOrganizerToken(token));
+      if (!isAuthed) {
+        res.status(401).json({ error: 'برای آپلود تصویر ابتدا وارد پنل مدیریت یا برگزارکننده شوید.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+      const rawFilename = typeof body.filename === 'string' ? body.filename : '';
+      const rawTitle = typeof body.title === 'string' ? body.title.trim() : '';
+      const rawCategory = typeof body.category === 'string' ? body.category.trim() : '';
+      const rawVenue = typeof body.venue === 'string' ? body.venue.trim() : '';
+      const rawHallName = typeof body.hallName === 'string' ? body.hallName.trim() : '';
+
+      const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+      if (!match) {
+        res.status(400).json({ error: 'فرمت تصویر معتبر نیست. فقط JPG، PNG یا WebP مجاز است.' });
+        return;
+      }
+
+      const declaredMime = match[1];
+      const base64Body = match[2].replace(/\s+/g, '');
+      const buf = Buffer.from(base64Body, 'base64');
+      const MAX_BYTES = 5 * 1024 * 1024;
+      if (buf.length === 0 || buf.length > MAX_BYTES) {
+        res.status(400).json({ error: 'حجم تصویر باید بین ۱ بایت تا ۵ مگابایت باشد.' });
+        return;
+      }
+
+      const ext = detectImageExtension(buf, declaredMime);
+      if (!ext) {
+        res.status(400).json({ error: 'محتوای فایل با فرمت تصویر اعلام‌شده مطابقت ندارد.' });
+        return;
+      }
+
+      const baseName = rawFilename.replace(/\.[^.]+$/, '');
+      const slug = buildSafeBannerSlug(rawTitle || baseName);
+      const rand = crypto.randomBytes(3).toString('hex');
+      const safeFileName = `${slug}-${Date.now()}-${rand}.${ext}`;
+      const targetPath = path.resolve(UPLOADS_DIR, safeFileName);
+      if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'نام فایل نامعتبر است.' });
+        return;
+      }
+
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.writeFileSync(targetPath, buf);
+      const url = `/uploads/events/${safeFileName}`;
+      const suggestedAlt = buildPerformanceImageAlt({
+        title: rawTitle || 'رویداد جدید',
+        category: rawCategory || 'رویداد فرهنگی',
+        venue: rawVenue || BRAND_NAME,
+        hallName: rawHallName || undefined,
+        bannerUrl: url,
+      });
+
+      res.json({
+        success: true,
+        url,
+        sizeBytes: buf.length,
+        mimeType: declaredMime,
+        suggestedAlt,
+      });
+    },
+  );
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
-  app.get('/api/performances', (_req, res) => {
-    const list = getAllPerformances()
+  const getActivePerformancesWithBookings = () =>
+    getAllPerformances()
       .filter((p) => p.isActive)
       .map((perf) => {
         const sessionBookings: Record<string, string[]> = {};
@@ -896,7 +1564,224 @@ async function startServer() {
           sessionBookings,
         };
       });
-    res.json({ performances: list });
+
+  const resolveRequestOrigin = (req: express.Request): string => {
+    const envOrigin = process.env.APP_URL?.trim();
+    if (envOrigin && /^https?:\/\//i.test(envOrigin)) {
+      return envOrigin.replace(/\/+$/, '');
+    }
+    const rawProto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim();
+    const proto = rawProto === 'https' || rawProto === 'http' ? rawProto : req.protocol || 'http';
+    const rawHost = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host') || `localhost:${PORT}`;
+    const safeHost = rawHost.replace(/[^a-zA-Z0-9.:-]/g, '');
+    return `${proto}://${safeHost}`;
+  };
+
+  const escapeHtmlAttr = (val: string): string =>
+    val
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  app.get('/robots.txt', (req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buildRobotsTxt(resolveRequestOrigin(req)));
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    res.send(
+      buildSitemapXml(getActivePerformancesWithBookings(), resolveRequestOrigin(req), getAllVenues()),
+    );
+  });
+
+  app.get('/src/assets/images/:filename', (req, res, next) => {
+    const legacyPath = `/src/assets/images/${req.params.filename}`;
+    const mapped = resolvePublicImagePath(legacyPath);
+    if (mapped !== legacyPath) {
+      res.redirect(301, mapped);
+      return;
+    }
+    next();
+  });
+
+  app.get('/rss.xml', (req, res) => {
+    res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    res.send(buildRssXml(getActivePerformancesWithBookings(), resolveRequestOrigin(req)));
+  });
+
+  app.get('/feed.json', (req, res) => {
+    res.setHeader('Content-Type', 'application/feed+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    res.json(
+      buildJsonFeed11(getActivePerformancesWithBookings(), resolveRequestOrigin(req), getAllVenues()),
+    );
+  });
+
+  app.get(['/llms.txt', '/.well-known/llms.txt'], (req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    res.send(
+      buildLlmsTxt(getActivePerformancesWithBookings(), resolveRequestOrigin(req), getAllVenues()),
+    );
+  });
+
+  app.get('/llms-full.txt', (req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=900');
+    res.send(
+      buildLlmsFullTxt(
+        getActivePerformancesWithBookings(),
+        resolveRequestOrigin(req),
+        getAllVenues(),
+      ),
+    );
+  });
+
+  app.get(`/${INDEXNOW_KEY}.txt`, (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(INDEXNOW_KEY);
+  });
+
+  const indexNowState: {
+    lastPingAtIso: string | null;
+    lastPingStatus: string;
+    lastUrlsCount: number;
+  } = {
+    lastPingAtIso: null,
+    lastPingStatus: 'آماده ارسال خودکار با پروتکل IndexNow',
+    lastUrlsCount: 0,
+  };
+
+  const submitIndexNowUrls = async (origin: string, urlList: string[]) => {
+    if (!/^https?:\/\//i.test(origin) || urlList.length === 0) return;
+    let host = '';
+    try {
+      host = new URL(origin).host;
+    } catch {
+      return;
+    }
+    const cleanUrls = urlList.slice(0, 100);
+    indexNowState.lastPingAtIso = new Date().toISOString();
+    indexNowState.lastUrlsCount = cleanUrls.length;
+    if (host.startsWith('localhost') || host.startsWith('127.0.0.1') || host.startsWith('0.0.0.0')) {
+      indexNowState.lastPingStatus = 'آماده و صف‌بندی‌شده (محیط محلی)';
+      return;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const resp = await fetch('https://api.indexnow.org/indexnow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          host,
+          key: INDEXNOW_KEY,
+          keyLocation: `${origin}/${INDEXNOW_KEY}.txt`,
+          urlList: cleanUrls,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      indexNowState.lastPingStatus = resp.ok ? `ارسال موفق (HTTP ${resp.status})` : `ثبت‌شده (HTTP ${resp.status})`;
+    } catch {
+      indexNowState.lastPingStatus = 'ثبت‌شده برای ارسال در انتشار عمومی';
+    }
+  };
+
+  app.post('/api/seo/indexnow', async (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    const active = getActivePerformancesWithBookings();
+    const venues = getAllVenues();
+    const urls = [
+      `${origin}/`,
+      ...active.map((p) => buildEventCanonicalUrl(origin, p.id)),
+      ...venues.map((v) => buildVenueCanonicalUrl(origin, v.id)),
+    ];
+    await submitIndexNowUrls(origin, urls);
+    res.json({ success: true, ...indexNowState, submittedCount: urls.length });
+  });
+
+  app.get('/api/seo/audit', (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json(
+      evaluateSeoAioGeoAudit(
+        getActivePerformancesWithBookings(),
+        resolveRequestOrigin(req),
+        indexNowState,
+        getAllVenues(),
+      ),
+    );
+  });
+
+  app.get('/api/seo/catalog.json', (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(
+      buildCatalogFeedJson(
+        getActivePerformancesWithBookings(),
+        resolveRequestOrigin(req),
+        getAllVenues(),
+      ),
+    );
+  });
+
+  app.get('/api/seo/schema.json', (req, res) => {
+    const showId = typeof req.query.show === 'string' ? req.query.show.trim() : undefined;
+    const venueId = typeof req.query.venue === 'string' ? req.query.venue.trim() : undefined;
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(
+      buildFullJsonLdGraph(
+        getActivePerformancesWithBookings(),
+        resolveRequestOrigin(req),
+        showId,
+        venueId,
+        getAllVenues(),
+      ),
+    );
+  });
+
+  app.get('/api/seo/events/:id.json', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    const active = getActivePerformancesWithBookings();
+    const venues = getAllVenues();
+    const perf = active.find((p) => p.id === req.params.id);
+    if (!perf) {
+      res.status(404).json({ error: 'اجرای مورد نظر یافت نشد.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      '@context': 'https://schema.org',
+      ...buildPerformanceEventSchema(perf, origin, perf.sessionBookings, venues),
+    });
+  });
+
+  app.get('/api/seo/venues/:id.json', (req, res) => {
+    const origin = resolveRequestOrigin(req);
+    const venues = getAllVenues();
+    const venue = venues.find((v) => v.id === req.params.id);
+    if (!venue) {
+      res.status(404).json({ error: 'سالن مورد نظر یافت نشد.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    res.json({
+      '@context': 'https://schema.org',
+      ...buildVenuePlaceSchema(venue, origin),
+    });
+  });
+
+  app.get('/api/venues', (_req, res) => {
+    res.json({ venues: getAllVenues() });
+  });
+
+  app.get('/api/performances', (_req, res) => {
+    res.json({ performances: getActivePerformancesWithBookings() });
   });
 
   app.get('/api/performances/:id/seats', (req, res) => {
@@ -945,13 +1830,13 @@ async function startServer() {
       if (now - existingChallenge.lastSentAt < 20_000) {
         const waitSec = Math.ceil((20_000 - (now - existingChallenge.lastSentAt)) / 1000);
         res.status(429).json({
-          error: `لطفاً ${waitSec} ثانیه دیگر برای ارسال مجدد پیامک صبر کنید.`,
+          error: `لطفاً ${waitSec} ثانیه دیگر برای ارسال مجدد کد ثبت‌نام صبر کنید.`,
         });
         return;
       }
       if (now - existingChallenge.windowStartedAt < 15 * 60_000 && existingChallenge.sentCountWindow >= 6) {
         res.status(429).json({
-          error: 'تعداد درخواست پیامک بیش از حد مجاز است. لطفاً کمی بعد تلاش کنید.',
+          error: 'تعداد درخواست کد ثبت‌نام بیش از حد مجاز است. لطفاً کمی بعد تلاش کنید.',
         });
         return;
       }
@@ -978,7 +1863,7 @@ async function startServer() {
       },
     });
 
-    const smsBody = `تالار هنر پارس: کد تایید دومرحله‌ای (2FA) ثبت‌نام و خرید بلیط شما: ${code} (اعتبار ۳ دقیقه)`;
+    const smsBody = `تالار هنر پارس: کد تایید ثبت‌نام و خرید بلیط شما: ${code} (اعتبار ۳ دقیقه)`;
     const sentExternally = await sendKavenegarSms(phone, smsBody);
 
     res.json({
@@ -1064,7 +1949,7 @@ async function startServer() {
     const cardNumber = normalizeDigits(body.cardNumber).replace(/\s|-/g, '');
     const verified = verifyToken(token);
     if (!verified) {
-      res.status(401).json({ error: 'نشست تایید پیامکی منقضی شده است.' });
+      res.status(401).json({ error: 'نشست ثبت‌نام منقضی شده است.' });
       return;
     }
     if (!/^[0-9]{16}$/.test(cardNumber)) {
@@ -1106,29 +1991,169 @@ async function startServer() {
     });
   });
 
-  app.post('/api/payment/process', (req, res) => {
+  app.post('/api/promo/validate', (req, res) => {
     const body = req.body ?? {};
-    const verificationToken = typeof body.verificationToken === 'string' ? body.verificationToken : '';
-    const verified = verifyToken(verificationToken);
-    if (!verified) {
-      res.status(401).json({ error: 'احراز هویت دو مرحله‌ای (2FA) تایید نشده یا منقضی شده است.' });
+    const rawCode = typeof body.code === 'string' ? body.code : '';
+    const performanceId = typeof body.performanceId === 'string' ? body.performanceId.trim() : '';
+    const seatsRaw: unknown[] = Array.isArray(body.seats) ? body.seats : [];
+    const vipLoungeEnabled = body.vipLoungeEnabled === true;
+    const perf = getAllPerformances().find((p) => p.id === performanceId);
+    if (!perf) {
+      res.status(404).json({ valid: false, error: 'اجرای انتخابی معتبر نیست.' });
+      return;
+    }
+    const seats: string[] = Array.from(
+      new Set<string>(
+        seatsRaw.filter(
+          (s): s is string => typeof s === 'string' && isValidSeatIdForLayout(s, perf.seatLayout),
+        ),
+      ),
+    );
+
+    const seatsSubtotal = seats.reduce((sum, seatId) => {
+      const { tier } = getSeatTierFromId(seatId, perf.seatLayout);
+      return sum + perf.pricing[tier];
+    }, 0);
+    const vipLoungeFee = vipLoungeEnabled ? seats.length * VIP_LOUNGE_PRICE_PER_SEAT : 0;
+    const grossSubtotal = seatsSubtotal + vipLoungeFee;
+
+    const result = evaluatePromoCode(rawCode, grossSubtotal, seats.length);
+    if (!result.valid) {
+      res.status(400).json({ valid: false, error: result.error });
+      return;
+    }
+
+    const taxableSubtotal = Math.max(0, grossSubtotal - result.discountAmount);
+    const taxAmount = Math.round(taxableSubtotal * 0.09);
+    const totalAmount = taxableSubtotal + taxAmount;
+
+    res.json({
+      valid: true,
+      promo: {
+        code: result.promo.code,
+        label: result.promo.label,
+        type: result.promo.type,
+        value: result.promo.value,
+        discountAmount: result.discountAmount,
+      },
+      grossSubtotal,
+      taxableSubtotal,
+      taxAmount,
+      totalAmount,
+    });
+  });
+
+  const invitationRateStore = new Map<string, { count: number; windowStart: number }>();
+
+  app.post('/api/invitations/sms', (req, res) => {
+    const body = req.body ?? {};
+    const ip = req.ip || 'unknown';
+    const now = Date.now();
+    const rate = invitationRateStore.get(ip);
+    if (rate && now - rate.windowStart < 10 * 60_000) {
+      if (rate.count >= 10) {
+        res.status(429).json({
+          error: 'تعداد دعوت‌نامه‌های ارسالی به سقف مجاز رسیده است. لطفاً کمی بعد دوباره تلاش کنید.',
+        });
+        return;
+      }
+      rate.count += 1;
+    } else {
+      invitationRateStore.set(ip, { count: 1, windowStart: now });
+    }
+
+    const phone = normalizeDigits(body.phone).replace(/\s|-/g, '');
+    if (!/^09[0-9]{9}$/.test(phone)) {
+      res.status(400).json({ error: 'شماره موبایل دوست را به‌صورت صحیح (۰۹xxxxxxxxx) وارد کنید.' });
       return;
     }
 
     const performanceId = typeof body.performanceId === 'string' ? body.performanceId.trim() : '';
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-    const seatsRaw = Array.isArray(body.seats) ? body.seats : [];
+    const seatsRaw: unknown[] = Array.isArray(body.seats) ? body.seats : [];
+    const perf = getAllPerformances().find((p) => p.id === performanceId);
+    if (!perf) {
+      res.status(404).json({ error: 'اجرای انتخابی معتبر نیست.' });
+      return;
+    }
     const seats: string[] = Array.from(
-      new Set(
-        seatsRaw.filter((s: unknown): s is string => typeof s === 'string' && /^R([1-9]|10)-S([1-9]|1[0-4])$/.test(s)),
+      new Set<string>(
+        seatsRaw.filter(
+          (s): s is string => typeof s === 'string' && isValidSeatIdForLayout(s, perf.seatLayout),
+        ),
       ),
-    );
+    ).slice(0, 6);
+
+    if (seats.length === 0) {
+      res.status(400).json({ error: 'ابتدا حداقل یک صندلی برای ارسال دعوت‌نامه انتخاب کنید.' });
+      return;
+    }
+    const session = perf.sessions.find((s) => s.id === sessionId) ?? perf.sessions[0];
+    if (!session) {
+      res.status(400).json({ error: 'سانس انتخابی معتبر نیست.' });
+      return;
+    }
+
+    const friendName =
+      typeof body.friendName === 'string'
+        ? body.friendName.replace(/[\r\n<>]/g, '').trim().slice(0, 40)
+        : '';
+    const seatLabels = seats.map((s) => formatSeatPersian(s, perf.seatLayout)).join('، ');
+    const greeting = friendName ? `${friendName} عزیز، ` : '';
+    const seatPhrase =
+      seats.length > 1
+        ? `صندلی‌های ${seatLabels} به‌صورت کنار هم در نظر گرفته شده‌اند.`
+        : `صندلی ${seatLabels} در نظر گرفته شده است.`;
+    const inviteSmsBody = `${greeting}برای اجرای «${perf.title}» (${session.dateLabel} ساعت ${toPersianDigits(session.timeLabel)} - ${perf.venue}) ${seatPhrase} برای هماهنگی و مشاهده صندلی‌ها از لینک دعوت تالار هنر پارس استفاده کنید.`;
+
+    const maskedPhone = `${phone.slice(0, 4)}***${phone.slice(-4)}`;
+    const nowTime = new Date().toLocaleTimeString('fa-IR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'Asia/Tehran',
+    });
+
+    res.json({
+      success: true,
+      maskedPhone,
+      friendName,
+      sentAt: nowTime,
+      previewSms: {
+        id: `sms-invite-${Date.now()}-${crypto.randomInt(100, 999)}`,
+        sender: 'تالار هنر پارس',
+        recipient: phone,
+        body: inviteSmsBody,
+        code: '',
+        receivedAt: nowTime,
+      },
+    });
+  });
+
+  app.post('/api/payment/process', (req, res) => {
+    const body = req.body ?? {};
+    const verificationToken = typeof body.verificationToken === 'string' ? body.verificationToken : '';
+    const verified = verifyToken(verificationToken);
+    if (!verified) {
+      res.status(401).json({ error: 'ثبت‌نام تایید نشده یا منقضی شده است.' });
+      return;
+    }
+
+    const performanceId = typeof body.performanceId === 'string' ? body.performanceId.trim() : '';
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+    const seatsRaw: unknown[] = Array.isArray(body.seats) ? body.seats : [];
 
     const perf = getAllPerformances().find((p) => p.id === performanceId);
     if (!perf) {
       res.status(404).json({ error: 'اجرای انتخابی معتبر نیست.' });
       return;
     }
+    const seats: string[] = Array.from(
+      new Set<string>(
+        seatsRaw.filter(
+          (s): s is string => typeof s === 'string' && isValidSeatIdForLayout(s, perf.seatLayout),
+        ),
+      ),
+    );
     if (!perf.isActive) {
       res.status(409).json({ error: 'فروش بلیط این اجرا در حال حاضر متوقف شده است.' });
       return;
@@ -1168,19 +2193,43 @@ async function startServer() {
     }
 
     const seatDetails = seats.map((seatId) => {
-      const rowMatch = /^R(\d+)-S(\d+)$/.exec(seatId);
-      const rowNum = rowMatch ? Number(rowMatch[1]) : 5;
-      const { tier, tierLabel } = getRowTier(rowNum);
+      const { tier, tierLabel } = getSeatTierFromId(seatId, perf.seatLayout);
       const price = perf.pricing[tier];
       return {
         id: seatId,
-        label: formatSeatPersian(seatId),
+        label: formatSeatPersian(seatId, perf.seatLayout),
         tierLabel,
         price,
       };
     });
 
-    const subtotal = seatDetails.reduce((sum, item) => sum + item.price, 0);
+    const vipLoungeEnabled = body.vipLoungeEnabled === true;
+    const seatsSubtotal = seatDetails.reduce((sum, item) => sum + item.price, 0);
+    const vipLoungeFee = vipLoungeEnabled ? seats.length * VIP_LOUNGE_PRICE_PER_SEAT : 0;
+    const grossSubtotal = seatsSubtotal + vipLoungeFee;
+
+    const rawPromoCode = typeof body.promoCode === 'string' ? body.promoCode : '';
+    const normalizedPromo = normalizePromoCode(rawPromoCode);
+    let appliedDiscount: TicketRecord['discount'] | undefined;
+    let discountAmount = 0;
+
+    if (normalizedPromo) {
+      const evalRes = evaluatePromoCode(normalizedPromo, grossSubtotal, seats.length);
+      if (!evalRes.valid) {
+        res.status(400).json({ error: evalRes.error });
+        return;
+      }
+      discountAmount = evalRes.discountAmount;
+      appliedDiscount = {
+        code: evalRes.promo.code,
+        label: evalRes.promo.label,
+        type: evalRes.promo.type,
+        value: evalRes.promo.value,
+        discountAmount,
+      };
+    }
+
+    const subtotal = Math.max(0, grossSubtotal - discountAmount);
     const taxAmount = Math.round(subtotal * 0.09);
     const totalAmount = subtotal + taxAmount;
     const bankName = detectIranianBank(cardNumber);
@@ -1233,7 +2282,7 @@ async function startServer() {
     if (conflictSeats.length > 0) {
       logFailedTx('تکمیل ظرفیت صندلی انتخاب‌شده');
       res.status(409).json({
-        error: `متاسفانه صندلی ${formatSeatPersian(conflictSeats[0])} هم‌اکنون توسط خریدار دیگری رزرو شده است.`,
+        error: `متاسفانه صندلی ${formatSeatPersian(conflictSeats[0], perf.seatLayout)} هم‌اکنون توسط خریدار دیگری رزرو شده است.`,
         conflictSeats,
       });
       return;
@@ -1261,6 +2310,23 @@ async function startServer() {
       subtotal,
       taxAmount,
       totalAmount,
+      ...(appliedDiscount
+        ? {
+            originalSubtotal: grossSubtotal,
+            discount: appliedDiscount,
+          }
+        : {}),
+      ...(vipLoungeEnabled
+        ? {
+            vipLounge: {
+              enabled: true,
+              label: VIP_LOUNGE_LABEL,
+              pricePerSeat: VIP_LOUNGE_PRICE_PER_SEAT,
+              quantity: seats.length,
+              totalFee: vipLoungeFee,
+            },
+          }
+        : {}),
       buyerName: verified.fullName,
       buyerPhone: verified.phone,
       buyerEmail: verified.email,
@@ -1341,13 +2407,13 @@ async function startServer() {
       if (now - existingChallenge.lastSentAt < 20_000) {
         const waitSec = Math.ceil((20_000 - (now - existingChallenge.lastSentAt)) / 1000);
         res.status(429).json({
-          error: `لطفاً ${waitSec} ثانیه دیگر برای ارسال مجدد پیامک صبر کنید.`,
+          error: `لطفاً ${waitSec} ثانیه دیگر برای ارسال مجدد کد ثبت‌نام صبر کنید.`,
         });
         return;
       }
       if (now - existingChallenge.windowStartedAt < 15 * 60_000 && existingChallenge.sentCountWindow >= 6) {
         res.status(429).json({
-          error: 'تعداد درخواست پیامک بیش از حد مجاز است. لطفاً کمی بعد تلاش کنید.',
+          error: 'تعداد درخواست کد ثبت‌نام بیش از حد مجاز است. لطفاً کمی بعد تلاش کنید.',
         });
         return;
       }
@@ -1454,7 +2520,7 @@ async function startServer() {
     const token = extractBearerToken(req);
     const verified = verifyToken(token);
     if (!verified) {
-      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً تایید پیامکی انجام دهید.' });
+      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً ثبت‌نام کنید.' });
       return;
     }
 
@@ -1540,7 +2606,7 @@ async function startServer() {
     const token = extractBearerToken(req);
     const verified = verifyToken(token);
     if (!verified) {
-      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً تایید پیامکی انجام دهید.' });
+      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً ثبت‌نام کنید.' });
       return;
     }
     const reminders = store.reminders
@@ -1553,7 +2619,7 @@ async function startServer() {
     const token = extractBearerToken(req);
     const verified = verifyToken(token);
     if (!verified) {
-      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً تایید پیامکی انجام دهید.' });
+      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً ثبت‌نام کنید.' });
       return;
     }
 
@@ -1653,7 +2719,7 @@ async function startServer() {
     const token = extractBearerToken(req);
     const verified = verifyToken(token);
     if (!verified) {
-      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً تایید پیامکی انجام دهید.' });
+      res.status(401).json({ error: 'نشست کاربری معتبر نیست. لطفاً مجدداً ثبت‌نام کنید.' });
       return;
     }
 
@@ -1671,7 +2737,7 @@ async function startServer() {
     if (lastSentMs && now - lastSentMs < 20_000) {
       const waitSec = Math.ceil((20_000 - (now - lastSentMs)) / 1000);
       res.status(429).json({
-        error: `لطفاً ${waitSec} ثانیه دیگر برای ارسال مجدد پیامک آزمایشی صبر کنید.`,
+        error: `لطفاً ${waitSec} ثانیه دیگر برای ارسال مجدد اعلان آزمایشی صبر کنید.`,
       });
       return;
     }
@@ -1679,7 +2745,12 @@ async function startServer() {
     const ticket = store.tickets.find(
       (t) => t.ticketNumber === reminder.ticketNumber && t.buyerPhone === verified.phone,
     );
-    const seatsLabel = ticket ? ticket.seats.map(formatSeatPersian).join('، ') : '';
+    const ticketPerf = ticket
+      ? getAllPerformances().find((p) => p.id === ticket.performanceId)
+      : undefined;
+    const seatsLabel = ticket
+      ? ticket.seats.map((s) => formatSeatPersian(s, ticketPerf?.seatLayout)).join('، ')
+      : '';
     const smsBody =
       `تالار هنر پارس | یادآوری اجرا: «${reminder.performanceTitle}» ` +
       `(${toPersianDigits(reminder.hoursBefore)} ساعت پیش از شروع) · ` +
@@ -1871,6 +2942,354 @@ async function startServer() {
     res.json({ success: true, isActive: nextActive, ...computeAdminManagement() });
   });
 
+  app.post('/api/admin/performances', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const subtitle = typeof body.subtitle === 'string' ? body.subtitle.trim() : '';
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    const venueId = typeof body.venueId === 'string' ? body.venueId.trim() : '';
+    const matchedVenue = venueId
+      ? getAllVenues().find((v) => v.id === venueId)
+      : undefined;
+    const venue =
+      (typeof body.venue === 'string' ? body.venue.trim() : '') || matchedVenue?.name || '';
+    const hallName =
+      (typeof body.hallName === 'string' ? body.hallName.trim() : '') ||
+      matchedVenue?.halls?.[0] ||
+      '';
+    const directorOrMaestro =
+      typeof body.directorOrMaestro === 'string' ? body.directorOrMaestro.trim() : '';
+    const description = typeof body.description === 'string' ? body.description.trim() : '';
+    const dateLabel = typeof body.dateLabel === 'string' ? body.dateLabel.trim() : '';
+    const timeLabel = typeof body.timeLabel === 'string' ? body.timeLabel.trim() : '';
+    const durationMinutesRaw = Number(body.durationMinutes);
+    const durationMinutes =
+      Number.isFinite(durationMinutesRaw) && durationMinutesRaw >= 30 && durationMinutesRaw <= 300
+        ? Math.round(durationMinutesRaw)
+        : 95;
+
+    const vip = Math.round(Number(body.vipPrice));
+    const standard = Math.round(Number(body.standardPrice));
+    const balcony = Math.round(Number(body.balconyPrice));
+
+    if (title.length < 3 || title.length > 120) {
+      res.status(400).json({ error: 'عنوان اجرا باید بین ۳ تا ۱۲۰ کاراکتر باشد.' });
+      return;
+    }
+    if (venue.length < 2 || venue.length > 80) {
+      res.status(400).json({ error: 'نام تالار یا سالن برگزاری را مشخص کنید.' });
+      return;
+    }
+    if (
+      !Number.isFinite(vip) || vip < 50000 || vip > 50_000_000 ||
+      !Number.isFinite(standard) || standard < 50000 || standard > 50_000_000 ||
+      !Number.isFinite(balcony) || balcony < 50000 || balcony > 50_000_000
+    ) {
+      res.status(400).json({ error: 'مبالغ قیمت صندلی‌ها باید عددی معتبر (حداقل ۵۰٬۰۰۰ تومان) باشند.' });
+      return;
+    }
+
+    const seatLayout = normalizeSeatLayout(
+      body.seatLayout && typeof body.seatLayout === 'object'
+        ? (body.seatLayout as Partial<SeatLayoutConfig>)
+        : matchedVenue?.seatLayout,
+    );
+    const layoutMetrics = getSeatLayoutMetrics(seatLayout);
+    const sessions = sanitizeSessionsInput(
+      body.sessions,
+      dateLabel || 'جمعه ۲ بهمن ۱۴۰۵',
+      timeLabel || '21:00',
+      durationMinutes,
+      layoutMetrics.totalSeats,
+    );
+    const firstSession = sessions[0];
+    const resolvedCategory = category || 'کنسرت موسیقی';
+    const resolvedHallName = hallName || `سالن اصلی ${venue}`;
+    const matchedBanner = resolveSubjectBanner(title, resolvedCategory);
+    const bannerUrl =
+      isAllowedBannerUrl(body.bannerUrl)
+        ? body.bannerUrl.trim()
+        : matchedBanner.url;
+    const rawBannerAlt = typeof body.bannerAlt === 'string' ? body.bannerAlt.trim() : '';
+    const bannerAlt = rawBannerAlt
+      ? rawBannerAlt.slice(0, 220)
+      : buildPerformanceImageAlt({
+          title,
+          category: resolvedCategory,
+          venue,
+          hallName: resolvedHallName,
+          bannerUrl,
+        });
+
+    const newPerf: Performance = {
+      id: `show-${Date.now()}-${crypto.randomInt(100, 999)}`,
+      title,
+      subtitle: subtitle || `${resolvedCategory} در ${venue}`,
+      category: resolvedCategory,
+      venue,
+      hallName: resolvedHallName,
+      dateLabel: firstSession.dateLabel,
+      timeLabel: firstSession.timeLabel,
+      duration: `${toPersianDigits(durationMinutes)} دقیقه`,
+      directorOrMaestro: directorOrMaestro || 'مدیریت مرکزی تالار هنر پارس',
+      description:
+        description ||
+        `فروش رسمی بلیط ${title} در ${venue} (${resolvedHallName}) با انتخاب آنی صندلی و صدور بلیط رسمی.`,
+      bannerUrl,
+      bannerAlt,
+      isFeatured: true,
+      isActive: typeof body.isActive === 'boolean' ? body.isActive : true,
+      pricing: { vip, standard, balcony },
+      seatLayout,
+      sessions,
+      initialBookedSeats: [],
+      organizerName: 'مدیریت مرکزی تالار',
+    };
+
+    store.customPerformances.unshift(newPerf);
+    saveStore(store);
+
+    const origin = resolveRequestOrigin(req);
+    void submitIndexNowUrls(origin, [`${origin}/`, buildEventCanonicalUrl(origin, newPerf.id)]);
+
+    res.json({ success: true, performance: newPerf, ...computeAdminManagement() });
+  });
+
+  app.put('/api/admin/performances/:id', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const perfId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const perf = getAllPerformances().find((p) => p.id === perfId);
+    if (!perf) {
+      res.status(404).json({ error: 'اجرای مورد نظر یافت نشد.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const nextOverride: PerformanceOverride = {
+      ...store.performanceOverrides[perfId],
+    };
+
+    if (typeof body.title === 'string' && body.title.trim().length >= 3) {
+      nextOverride.title = body.title.trim().slice(0, 120);
+    }
+    if (typeof body.subtitle === 'string') {
+      nextOverride.subtitle = body.subtitle.trim().slice(0, 140);
+    }
+    if (typeof body.category === 'string' && body.category.trim()) {
+      nextOverride.category = body.category.trim().slice(0, 60);
+    }
+    if (typeof body.venue === 'string' && body.venue.trim().length >= 2) {
+      nextOverride.venue = body.venue.trim().slice(0, 80);
+    }
+    if (typeof body.hallName === 'string' && body.hallName.trim()) {
+      nextOverride.hallName = body.hallName.trim().slice(0, 80);
+    }
+    if (typeof body.directorOrMaestro === 'string' && body.directorOrMaestro.trim()) {
+      nextOverride.directorOrMaestro = body.directorOrMaestro.trim().slice(0, 100);
+    }
+    if (typeof body.description === 'string' && body.description.trim()) {
+      nextOverride.description = body.description.trim().slice(0, 600);
+    }
+    if (isAllowedBannerUrl(body.bannerUrl)) {
+      nextOverride.bannerUrl = body.bannerUrl.trim();
+    }
+    if (typeof body.bannerAlt === 'string' && body.bannerAlt.trim()) {
+      nextOverride.bannerAlt = body.bannerAlt.trim().slice(0, 220);
+    }
+    if (typeof body.isActive === 'boolean') {
+      nextOverride.isActive = body.isActive;
+    }
+    if (body.seatLayout && typeof body.seatLayout === 'object') {
+      nextOverride.seatLayout = normalizeSeatLayout(body.seatLayout as Partial<SeatLayoutConfig>);
+    }
+
+    const pricingRaw =
+      body.pricing && typeof body.pricing === 'object'
+        ? (body.pricing as Record<string, unknown>)
+        : {
+            vip: body.vipPrice ?? perf.pricing.vip,
+            standard: body.standardPrice ?? perf.pricing.standard,
+            balcony: body.balconyPrice ?? perf.pricing.balcony,
+          };
+    const vip = Math.round(Number(pricingRaw.vip));
+    const standard = Math.round(Number(pricingRaw.standard));
+    const balcony = Math.round(Number(pricingRaw.balcony));
+    if (
+      Number.isFinite(vip) && vip >= 50000 && vip <= 50_000_000 &&
+      Number.isFinite(standard) && standard >= 50000 && standard <= 50_000_000 &&
+      Number.isFinite(balcony) && balcony >= 50000 && balcony <= 50_000_000
+    ) {
+      nextOverride.pricing = { vip, standard, balcony };
+    }
+
+    const resolvedLayout = nextOverride.seatLayout ?? perf.seatLayout;
+    const metrics = getSeatLayoutMetrics(resolvedLayout);
+    const durMinRaw = Number(body.durationMinutes);
+    const durationMinutes =
+      Number.isFinite(durMinRaw) && durMinRaw >= 30 && durMinRaw <= 300
+        ? Math.round(durMinRaw)
+        : perf.sessions[0]?.durationMinutes ?? 95;
+    if (Number.isFinite(durMinRaw) && durMinRaw >= 30 && durMinRaw <= 300) {
+      nextOverride.duration = `${toPersianDigits(durationMinutes)} دقیقه`;
+    }
+
+    if (Array.isArray(body.sessions) && body.sessions.length > 0) {
+      const nextSessions = sanitizeSessionsInput(
+        body.sessions,
+        typeof body.dateLabel === 'string' && body.dateLabel.trim() ? body.dateLabel.trim() : perf.dateLabel,
+        typeof body.timeLabel === 'string' && body.timeLabel.trim() ? body.timeLabel.trim() : perf.timeLabel,
+        durationMinutes,
+        metrics.totalSeats,
+      );
+      nextOverride.sessions = nextSessions;
+      nextOverride.dateLabel = nextSessions[0].dateLabel;
+      nextOverride.timeLabel = nextSessions[0].timeLabel;
+    }
+
+    store.performanceOverrides[perfId] = nextOverride;
+    saveStore(store);
+
+    const origin = resolveRequestOrigin(req);
+    void submitIndexNowUrls(origin, [`${origin}/`, buildEventCanonicalUrl(origin, perfId)]);
+
+    res.json({ success: true, ...computeAdminManagement() });
+  });
+
+  app.delete('/api/admin/performances/:id', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const perfId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const exists = getAllPerformances().some((p) => p.id === perfId);
+    if (!exists) {
+      res.status(404).json({ error: 'اجرای مورد نظر یافت نشد.' });
+      return;
+    }
+    store.customPerformances = store.customPerformances.filter((p) => p.id !== perfId);
+    if (INITIAL_PERFORMANCES.some((p) => p.id === perfId) && !store.deletedPerformanceIds.includes(perfId)) {
+      store.deletedPerformanceIds.push(perfId);
+    }
+    delete store.performanceOverrides[perfId];
+    saveStore(store);
+    res.json({ success: true, ...computeAdminManagement() });
+  });
+
+  app.post('/api/admin/demo/clear', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const ids = INITIAL_PERFORMANCES.map((p) => p.id);
+    store.deletedPerformanceIds = Array.from(new Set([...store.deletedPerformanceIds, ...ids]));
+    saveStore(store);
+    res.json({ success: true, ...computeAdminManagement() });
+  });
+
+  app.post('/api/admin/demo/restore', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const seededSet = new Set(INITIAL_PERFORMANCES.map((p) => p.id));
+    store.deletedPerformanceIds = store.deletedPerformanceIds.filter((id) => !seededSet.has(id));
+    saveStore(store);
+    res.json({ success: true, ...computeAdminManagement() });
+  });
+
+  app.post('/api/admin/venues', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const built = buildValidatedVenue((req.body ?? {}) as Record<string, unknown>);
+    if (!built.venue) {
+      res.status(400).json({ error: built.error ?? 'اطلاعات سالن نامعتبر است.' });
+      return;
+    }
+    store.customVenues.unshift(built.venue);
+    saveStore(store);
+    const origin = resolveRequestOrigin(req);
+    void submitIndexNowUrls(origin, [buildVenueCanonicalUrl(origin, built.venue.id)]);
+    res.json({ success: true, venue: built.venue, ...computeAdminManagement() });
+  });
+
+  app.put('/api/admin/venues/:id', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const venueId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const existing = getAllVenues().find((v) => v.id === venueId);
+    if (!existing) {
+      res.status(404).json({ error: 'سالن مورد نظر یافت نشد.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const built = buildValidatedVenue(body, existing);
+    if (!built.venue) {
+      res.status(400).json({ error: built.error ?? 'اطلاعات سالن نامعتبر است.' });
+      return;
+    }
+    const customIdx = store.customVenues.findIndex((v) => v.id === venueId);
+    if (customIdx >= 0) {
+      store.customVenues[customIdx] = built.venue;
+    } else {
+      store.venueOverrides[venueId] = built.venue;
+    }
+
+    if (body.applyLayoutToShows === true) {
+      for (const perf of getAllPerformances()) {
+        if (perf.venue === existing.name || perf.venue === built.venue.name) {
+          store.performanceOverrides[perf.id] = {
+            ...store.performanceOverrides[perf.id],
+            venue: built.venue.name,
+            seatLayout: built.venue.seatLayout,
+          };
+        }
+      }
+    }
+    saveStore(store);
+    const origin = resolveRequestOrigin(req);
+    void submitIndexNowUrls(origin, [buildVenueCanonicalUrl(origin, venueId)]);
+    res.json({ success: true, venue: built.venue, ...computeAdminManagement() });
+  });
+
+  app.delete('/api/admin/venues/:id', (req, res) => {
+    const token = extractBearerToken(req);
+    if (!verifyAdminToken(token)) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const venueId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const exists = getAllVenues().some((v) => v.id === venueId);
+    if (!exists) {
+      res.status(404).json({ error: 'سالن مورد نظر یافت نشد.' });
+      return;
+    }
+    store.customVenues = store.customVenues.filter((v) => v.id !== venueId);
+    if (DEFAULT_SEEDED_VENUES.some((v) => v.id === venueId) && !store.deletedVenueIds.includes(venueId)) {
+      store.deletedVenueIds.push(venueId);
+    }
+    delete store.venueOverrides[venueId];
+    saveStore(store);
+    res.json({ success: true, ...computeAdminManagement() });
+  });
+
   app.patch('/api/admin/organizers/:id/verify', (req, res) => {
     const token = extractBearerToken(req);
     if (!verifyAdminToken(token)) {
@@ -2039,12 +3458,17 @@ async function startServer() {
       return;
     }
 
-    const body = req.body ?? {};
+    const body = (req.body ?? {}) as Record<string, unknown>;
     const title = typeof body.title === 'string' ? body.title.trim() : '';
     const subtitle = typeof body.subtitle === 'string' ? body.subtitle.trim() : '';
     const category = typeof body.category === 'string' ? body.category.trim() : '';
-    const venue = typeof body.venue === 'string' ? body.venue.trim() : '';
-    const hallName = typeof body.hallName === 'string' ? body.hallName.trim() : '';
+    const venueId = typeof body.venueId === 'string' ? body.venueId.trim() : '';
+    const matchedVenue = venueId ? getAllVenues().find((v) => v.id === venueId) : undefined;
+    const venue = (typeof body.venue === 'string' ? body.venue.trim() : '') || matchedVenue?.name || '';
+    const hallName =
+      (typeof body.hallName === 'string' ? body.hallName.trim() : '') ||
+      matchedVenue?.halls?.[0] ||
+      '';
     const directorOrMaestro =
       typeof body.directorOrMaestro === 'string' ? body.directorOrMaestro.trim() : '';
     const description = typeof body.description === 'string' ? body.description.trim() : '';
@@ -2054,11 +3478,24 @@ async function startServer() {
     const durationMinutes =
       Number.isFinite(durationMinutesRaw) && durationMinutesRaw >= 30 && durationMinutesRaw <= 300
         ? Math.round(durationMinutesRaw)
-        : 90;
+        : 95;
+    const matchedBanner = resolveSubjectBanner(title, category);
     const bannerUrl =
-      typeof body.bannerUrl === 'string' && ALLOWED_BANNER_PATHS.has(body.bannerUrl.trim())
+      isAllowedBannerUrl(body.bannerUrl)
         ? body.bannerUrl.trim()
-        : '/src/assets/images/hero_symphony_concert_1797461400139.jpg';
+        : matchedBanner.url;
+    const rawBannerAlt = typeof body.bannerAlt === 'string' ? body.bannerAlt.trim() : '';
+    const resolvedCategory = category || 'کنسرت زنده';
+    const resolvedHallName = hallName || `سالن اصلی ${venue}`;
+    const bannerAlt = rawBannerAlt
+      ? rawBannerAlt.slice(0, 220)
+      : buildPerformanceImageAlt({
+          title,
+          category: resolvedCategory,
+          venue,
+          hallName: resolvedHallName,
+          bannerUrl,
+        });
 
     const vip = Math.round(Number(body.vipPrice));
     const standard = Math.round(Number(body.standardPrice));
@@ -2080,46 +3517,44 @@ async function startServer() {
       res.status(400).json({ error: 'مبالغ قیمت صندلی‌ها باید عددی معتبر (حداقل ۵۰٬۰۰۰ تومان) باشند.' });
       return;
     }
-    if (!dateLabel || !timeLabel) {
-      res.status(400).json({ error: 'تاریخ و ساعت سانس اول را وارد کنید.' });
-      return;
-    }
 
     const id = `orgshow-${Date.now()}-${crypto.randomInt(100, 999)}`;
-    const startDate = new Date(Date.now() + 14 * 24 * 60 * 60_000);
-    const parsedTime = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(normalizeDigits(timeLabel));
-    if (parsedTime) {
-      startDate.setUTCHours(Number(parsedTime[1]) - 3, Number(parsedTime[2]) - 30, 0, 0);
-    }
+    const seatLayout = normalizeSeatLayout(
+      body.seatLayout && typeof body.seatLayout === 'object'
+        ? (body.seatLayout as Partial<SeatLayoutConfig>)
+        : matchedVenue?.seatLayout,
+    );
+    const layoutMetrics = getSeatLayoutMetrics(seatLayout);
+    const sessions = sanitizeSessionsInput(
+      body.sessions,
+      dateLabel || 'جمعه ۲ بهمن ۱۴۰۵',
+      timeLabel || '21:00',
+      durationMinutes,
+      layoutMetrics.totalSeats,
+    );
+    const firstSession = sessions[0];
 
     const newPerf: Performance = {
       id,
       title,
       subtitle: subtitle || `اجرای اختصاصی ${org.organizationName}`,
-      category: category || 'کنسرت زنده',
+      category: resolvedCategory,
       venue,
-      hallName: hallName || `سالن اصلی ${venue}`,
-      dateLabel,
-      timeLabel,
+      hallName: resolvedHallName,
+      dateLabel: firstSession.dateLabel,
+      timeLabel: firstSession.timeLabel,
       duration: `${toPersianDigits(durationMinutes)} دقیقه`,
       directorOrMaestro: directorOrMaestro || `برگزارکننده: ${org.organizationName}`,
       description:
         description ||
         `رویداد رسمی برگزارشده توسط ${org.organizationName} با امکان انتخاب صندلی و صدور بلیط آنلاین.`,
       bannerUrl,
+      bannerAlt,
       isFeatured: true,
       isActive: true,
       pricing: { vip, standard, balcony },
-      sessions: [
-        {
-          id: 's1',
-          dateLabel,
-          timeLabel,
-          remainingEstimate: 140,
-          startIso: startDate.toISOString(),
-          durationMinutes,
-        },
-      ],
+      seatLayout,
+      sessions,
       initialBookedSeats: [],
       organizerId: org.id,
       organizerName: org.organizationName,
@@ -2127,6 +3562,12 @@ async function startServer() {
 
     store.customPerformances.unshift(newPerf);
     saveStore(store);
+
+    const origin = resolveRequestOrigin(req);
+    void submitIndexNowUrls(origin, [
+      `${origin}/`,
+      buildEventCanonicalUrl(origin, newPerf.id),
+    ]);
 
     res.json({
       success: true,
@@ -2152,20 +3593,54 @@ async function startServer() {
       return;
     }
 
-    const body = req.body ?? {};
+    const body = (req.body ?? {}) as Record<string, unknown>;
     const nextOverride: PerformanceOverride = {
       ...store.performanceOverrides[perfId],
       organizerId: org.id,
       organizerName: org.organizationName,
     };
 
+    if (typeof body.title === 'string' && body.title.trim().length >= 3) {
+      nextOverride.title = body.title.trim().slice(0, 120);
+    }
+    if (typeof body.subtitle === 'string') {
+      nextOverride.subtitle = body.subtitle.trim().slice(0, 140);
+    }
+    if (typeof body.category === 'string' && body.category.trim()) {
+      nextOverride.category = body.category.trim().slice(0, 60);
+    }
+    if (typeof body.venue === 'string' && body.venue.trim().length >= 2) {
+      nextOverride.venue = body.venue.trim().slice(0, 80);
+    }
+    if (typeof body.hallName === 'string' && body.hallName.trim()) {
+      nextOverride.hallName = body.hallName.trim().slice(0, 80);
+    }
+    if (typeof body.directorOrMaestro === 'string' && body.directorOrMaestro.trim()) {
+      nextOverride.directorOrMaestro = body.directorOrMaestro.trim().slice(0, 100);
+    }
+    if (typeof body.description === 'string' && body.description.trim()) {
+      nextOverride.description = body.description.trim().slice(0, 600);
+    }
+    if (isAllowedBannerUrl(body.bannerUrl)) {
+      nextOverride.bannerUrl = body.bannerUrl.trim();
+    }
+    if (typeof body.bannerAlt === 'string' && body.bannerAlt.trim()) {
+      nextOverride.bannerAlt = body.bannerAlt.trim().slice(0, 220);
+    }
     if (typeof body.isActive === 'boolean') {
       nextOverride.isActive = body.isActive;
     }
-    if (body.pricing && typeof body.pricing === 'object') {
-      const vip = Math.round(Number(body.pricing.vip));
-      const standard = Math.round(Number(body.pricing.standard));
-      const balcony = Math.round(Number(body.pricing.balcony));
+
+    const pricingSrc =
+      body.pricing && typeof body.pricing === 'object'
+        ? (body.pricing as Record<string, unknown>)
+        : body.vipPrice !== undefined || body.standardPrice !== undefined || body.balconyPrice !== undefined
+          ? { vip: body.vipPrice, standard: body.standardPrice, balcony: body.balconyPrice }
+          : null;
+    if (pricingSrc) {
+      const vip = Math.round(Number(pricingSrc.vip));
+      const standard = Math.round(Number(pricingSrc.standard));
+      const balcony = Math.round(Number(pricingSrc.balcony));
       if (
         !Number.isFinite(vip) || vip < 50000 || vip > 50_000_000 ||
         !Number.isFinite(standard) || standard < 50000 || standard > 50_000_000 ||
@@ -2177,10 +3652,129 @@ async function startServer() {
       nextOverride.pricing = { vip, standard, balcony };
     }
 
+    if (body.seatLayout && typeof body.seatLayout === 'object') {
+      nextOverride.seatLayout = normalizeSeatLayout(body.seatLayout as Partial<SeatLayoutConfig>);
+    }
+
+    const metrics = getSeatLayoutMetrics(nextOverride.seatLayout ?? perf.seatLayout);
+    const durRaw = Number(body.durationMinutes);
+    const durMin =
+      Number.isFinite(durRaw) && durRaw >= 30 && durRaw <= 300
+        ? Math.round(durRaw)
+        : perf.sessions[0]?.durationMinutes ?? 95;
+    if (Number.isFinite(durRaw) && durRaw >= 30 && durRaw <= 300) {
+      nextOverride.duration = `${toPersianDigits(durMin)} دقیقه`;
+    }
+    if (Array.isArray(body.sessions) && body.sessions.length > 0) {
+      const nextSessions = sanitizeSessionsInput(
+        body.sessions,
+        typeof body.dateLabel === 'string' && body.dateLabel.trim() ? body.dateLabel.trim() : perf.dateLabel,
+        typeof body.timeLabel === 'string' && body.timeLabel.trim() ? body.timeLabel.trim() : perf.timeLabel,
+        durMin,
+        metrics.totalSeats,
+      );
+      nextOverride.sessions = nextSessions;
+      nextOverride.dateLabel = nextSessions[0].dateLabel;
+      nextOverride.timeLabel = nextSessions[0].timeLabel;
+    }
+
     store.performanceOverrides[perfId] = nextOverride;
     saveStore(store);
 
+    const origin = resolveRequestOrigin(req);
+    void submitIndexNowUrls(origin, [
+      `${origin}/`,
+      buildEventCanonicalUrl(origin, perfId),
+    ]);
+
     res.json({ success: true, overview: computeOrganizerOverview(org) });
+  });
+
+  app.delete('/api/organizer/performances/:id', (req, res) => {
+    const org = verifyOrganizerToken(extractBearerToken(req));
+    if (!org) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const perfId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const perf = getAllPerformances().find((p) => p.id === perfId);
+    if (!perf) {
+      res.status(404).json({ error: 'اجرای مورد نظر یافت نشد.' });
+      return;
+    }
+    if (perf.organizerId !== org.id) {
+      res.status(403).json({ error: 'شما مجوز حذف این اجرا را ندارید.' });
+      return;
+    }
+    const isCustom = store.customPerformances.some((p) => p.id === perfId);
+    if (isCustom) {
+      store.customPerformances = store.customPerformances.filter((p) => p.id !== perfId);
+    } else if (!store.deletedPerformanceIds.includes(perfId)) {
+      store.deletedPerformanceIds.push(perfId);
+    }
+    delete store.performanceOverrides[perfId];
+    saveStore(store);
+    res.json({ success: true, overview: computeOrganizerOverview(org) });
+  });
+
+  app.post('/api/organizer/venues', (req, res) => {
+    const org = verifyOrganizerToken(extractBearerToken(req));
+    if (!org) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const built = buildValidatedVenue((req.body ?? {}) as Record<string, unknown>);
+    if (!built.venue) {
+      res.status(400).json({ error: built.error ?? 'اطلاعات سالن نامعتبر است.' });
+      return;
+    }
+    store.customVenues.unshift(built.venue);
+    saveStore(store);
+    res.json({ success: true, venue: built.venue, venues: getAllVenues() });
+  });
+
+  app.put('/api/organizer/venues/:id', (req, res) => {
+    const org = verifyOrganizerToken(extractBearerToken(req));
+    if (!org) {
+      res.status(401).json({ error: 'دسترسی غیرمجاز.' });
+      return;
+    }
+    const venueId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const existing = getAllVenues().find((v) => v.id === venueId);
+    if (!existing) {
+      res.status(404).json({ error: 'سالن مورد نظر یافت نشد.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const built = buildValidatedVenue(body, existing);
+    if (!built.venue) {
+      res.status(400).json({ error: built.error ?? 'اطلاعات سالن نامعتبر است.' });
+      return;
+    }
+    const customIdx = store.customVenues.findIndex((v) => v.id === venueId);
+    if (customIdx >= 0) {
+      store.customVenues[customIdx] = built.venue;
+    } else {
+      store.venueOverrides[venueId] = built.venue;
+    }
+    if (body.applyLayoutToShows === true) {
+      for (const perf of getAllPerformances()) {
+        if (perf.organizerId === org.id && (perf.venue === existing.name || perf.venue === built.venue.name)) {
+          store.performanceOverrides[perf.id] = {
+            ...store.performanceOverrides[perf.id],
+            venue: built.venue.name,
+            seatLayout: built.venue.seatLayout,
+          };
+        }
+      }
+    }
+    saveStore(store);
+    res.json({
+      success: true,
+      venue: built.venue,
+      venues: getAllVenues(),
+      overview: computeOrganizerOverview(org),
+    });
   });
 
   app.post('/api/organizer/tickets/:ticketNumber/checkin', (req, res) => {
@@ -2218,17 +3812,316 @@ async function startServer() {
     });
   });
 
+  const applySeoToHtml = (
+    rawHtml: string,
+    req: express.Request,
+  ): { html: string; statusCode: number } => {
+    const origin = resolveRequestOrigin(req);
+    const activeList = getActivePerformancesWithBookings();
+    const venues = getAllVenues();
+    const pathClean = req.path || '/';
+    const eventMatch = /^\/events\/([^/?#]+)\/?$/.exec(pathClean);
+    const venueMatch = /^\/venues\/([^/?#]+)\/?$/.exec(pathClean);
+    const queryShow = typeof req.query.show === 'string' ? req.query.show.trim() : '';
+    const showId = eventMatch ? decodeURIComponent(eventMatch[1]) : queryShow;
+    const venueId = venueMatch ? decodeURIComponent(venueMatch[1]) : '';
+
+    const focusedPerf = showId ? activeList.find((p) => p.id === showId) : undefined;
+    const focusedVenue = venueId ? venues.find((v) => v.id === venueId) : undefined;
+    const isSoftNotFound = Boolean((eventMatch && !focusedPerf) || (venueMatch && !focusedVenue));
+
+    const canonicalUrl = focusedVenue
+      ? buildVenueCanonicalUrl(origin, focusedVenue.id)
+      : focusedPerf
+        ? buildEventCanonicalUrl(origin, focusedPerf.id)
+        : `${origin}/`;
+
+    const graph = buildFullJsonLdGraph(
+      activeList,
+      origin,
+      focusedPerf?.id,
+      focusedVenue?.id,
+      venues,
+    );
+    const safeJsonLd = JSON.stringify(graph).replace(/<\//g, '<\\/');
+    const imgAbs = absoluteAssetUrl(origin, focusedPerf?.bannerUrl || DEFAULT_SHARE_IMAGE);
+    const imgAlt = focusedVenue
+      ? `نمای سالن ${focusedVenue.name} در ${focusedVenue.city} — ${BRAND_NAME}`
+      : focusedPerf
+        ? buildPerformanceImageAlt(focusedPerf)
+        : 'نمای داخلی سالن اصلی کنسرت و تئاتر تالار هنر پارس';
+
+    const replaceOrInsertMeta = (
+      doc: string,
+      pattern: RegExp,
+      tag: string,
+    ): string => (pattern.test(doc) ? doc.replace(pattern, tag) : doc.replace('</head>', `    ${tag}\n  </head>`));
+
+    let html = rawHtml;
+    html = replaceOrInsertMeta(
+      html,
+      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/>/,
+      `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<link\s+rel="alternate"\s+hreflang="fa-IR"\s+href="[^"]*"\s*\/>/,
+      `<link rel="alternate" hreflang="fa-IR" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<link\s+rel="alternate"\s+hreflang="x-default"\s+href="[^"]*"\s*\/>/,
+      `<link rel="alternate" hreflang="x-default" href="${escapeHtmlAttr(canonicalUrl)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/>/,
+      `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<meta\s+property="og:image"\s+content="[^"]*"\s*\/>/,
+      `<meta property="og:image" content="${escapeHtmlAttr(imgAbs)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<meta\s+property="og:image:alt"\s+content="[^"]*"\s*\/>/,
+      `<meta property="og:image:alt" content="${escapeHtmlAttr(imgAlt)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/>/,
+      `<meta name="twitter:image" content="${escapeHtmlAttr(imgAbs)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<meta\s+name="twitter:image:alt"\s+content="[^"]*"\s*\/>/,
+      `<meta name="twitter:image:alt" content="${escapeHtmlAttr(imgAlt)}" />`,
+    );
+    html = replaceOrInsertMeta(
+      html,
+      /<meta\s+property="og:updated_time"\s+content="[^"]*"\s*\/>/,
+      `<meta property="og:updated_time" content="${escapeHtmlAttr(new Date().toISOString())}" />`,
+    );
+    html = html.replace(
+      /<script id="pars-live-jsonld" type="application\/ld\+json">[\s\S]*?<\/script>/,
+      `<script id="pars-live-jsonld" type="application/ld+json">${safeJsonLd}</script>`,
+    );
+
+    if (isSoftNotFound) {
+      html = replaceOrInsertMeta(
+        html,
+        /<meta\s+name="robots"\s+content="[^"]*"\s*\/>/,
+        '<meta name="robots" content="noindex, follow" />',
+      );
+    }
+
+    if (focusedVenue) {
+      const venueTitle = formatSeoTitle(`بلیط ${focusedVenue.name} (${focusedVenue.city})`);
+      const venueDesc = trimDescriptionAtWord(`${focusedVenue.summary} آدرس: ${focusedVenue.address}`, 158);
+      html = html
+        .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtmlAttr(venueTitle)}</title>`)
+        .replace(
+          /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:title" content="${escapeHtmlAttr(venueTitle)}" />`,
+        )
+        .replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="description" content="${escapeHtmlAttr(venueDesc)}" />`,
+        )
+        .replace(
+          /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:description" content="${escapeHtmlAttr(venueDesc)}" />`,
+        )
+        .replace(
+          /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:title" content="${escapeHtmlAttr(venueTitle)}" />`,
+        )
+        .replace(
+          /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:description" content="${escapeHtmlAttr(venueDesc)}" />`,
+        );
+      html = replaceOrInsertMeta(
+        html,
+        /<meta\s+name="geo\.placename"\s+content="[^"]*"\s*\/>/,
+        `<meta name="geo.placename" content="${escapeHtmlAttr(focusedVenue.city)}" />`,
+      );
+      html = replaceOrInsertMeta(
+        html,
+        /<meta\s+name="geo\.position"\s+content="[^"]*"\s*\/>/,
+        `<meta name="geo.position" content="${focusedVenue.latitude};${focusedVenue.longitude}" />`,
+      );
+      html = replaceOrInsertMeta(
+        html,
+        /<meta\s+name="ICBM"\s+content="[^"]*"\s*\/>/,
+        `<meta name="ICBM" content="${focusedVenue.latitude}, ${focusedVenue.longitude}" />`,
+      );
+    } else if (focusedPerf) {
+      const eventTitle = formatSeoTitle(`بلیط ${focusedPerf.title}`);
+      const eventDesc = trimDescriptionAtWord(focusedPerf.description, 158);
+      const eventVenueMeta = findVenueMeta(focusedPerf.venue, venues);
+      html = html
+        .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtmlAttr(eventTitle)}</title>`)
+        .replace(
+          /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:title" content="${escapeHtmlAttr(eventTitle)}" />`,
+        )
+        .replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="description" content="${escapeHtmlAttr(eventDesc)}" />`,
+        )
+        .replace(
+          /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
+          `<meta property="og:description" content="${escapeHtmlAttr(eventDesc)}" />`,
+        )
+        .replace(
+          /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:title" content="${escapeHtmlAttr(eventTitle)}" />`,
+        )
+        .replace(
+          /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/>/,
+          `<meta name="twitter:description" content="${escapeHtmlAttr(eventDesc)}" />`,
+        );
+      if (eventVenueMeta) {
+        html = replaceOrInsertMeta(
+          html,
+          /<meta\s+name="geo\.placename"\s+content="[^"]*"\s*\/>/,
+          `<meta name="geo.placename" content="${escapeHtmlAttr(eventVenueMeta.city)}" />`,
+        );
+        html = replaceOrInsertMeta(
+          html,
+          /<meta\s+name="geo\.position"\s+content="[^"]*"\s*\/>/,
+          `<meta name="geo.position" content="${eventVenueMeta.latitude};${eventVenueMeta.longitude}" />`,
+        );
+        html = replaceOrInsertMeta(
+          html,
+          /<meta\s+name="ICBM"\s+content="[^"]*"\s*\/>/,
+          `<meta name="ICBM" content="${eventVenueMeta.latitude}, ${eventVenueMeta.longitude}" />`,
+        );
+      }
+    }
+
+    const ssrSnapshot = buildSsrSemanticSnapshotHtml(
+      activeList,
+      origin,
+      focusedPerf,
+      focusedVenue,
+      venues,
+    );
+    html = html.replace('<div id="root"></div>', `<div id="root">${ssrSnapshot}</div>`);
+    return { html, statusCode: isSoftNotFound ? 404 : 200 };
+  };
+
+  const DASHBOARD_ROUTE_TITLES: Record<string, string> = {
+    buyer: 'داشبورد خریدار | تالار هنر پارس',
+    organizer: 'داشبورد برگزارکننده | تالار هنر پارس',
+    admin: 'داشبورد ادمین | تالار هنر پارس',
+  };
+
+  const applyDashboardHtml = (rawHtml: string, role: string): string => {
+    const title = DASHBOARD_ROUTE_TITLES[role] ?? 'داشبورد | تالار هنر پارس';
+    const robotsRe = /<meta\s+name="robots"\s+content="[^"]*"\s*\/>/;
+    const robotsTag = '<meta name="robots" content="noindex, nofollow" />';
+    const withTitle = rawHtml.replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtmlAttr(title)}</title>`);
+    return robotsRe.test(withTitle)
+      ? withTitle.replace(robotsRe, robotsTag)
+      : withTitle.replace('</head>', `  ${robotsTag}\n</head>`);
+  };
+
+  const setSeoDiscoveryHeaders = (
+    res: express.Response,
+    statusCode = 200,
+    isPrivateDashboard = false,
+  ) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader(
+      'X-Robots-Tag',
+      isPrivateDashboard
+        ? 'noindex, nofollow'
+        : statusCode === 404
+          ? 'noindex, follow'
+          : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+    );
+    if (!isPrivateDashboard) {
+      res.setHeader(
+        'Link',
+        [
+          '</sitemap.xml>; rel="sitemap"; type="application/xml"',
+          '</rss.xml>; rel="alternate"; type="application/rss+xml"',
+          '</feed.json>; rel="alternate"; type="application/feed+json"',
+          '</llms.txt>; rel="alternate"; type="text/plain"',
+          '</llms-full.txt>; rel="alternate"; type="text/plain"',
+          '</api/seo/catalog.json>; rel="alternate"; type="application/json"',
+        ].join(', '),
+      );
+    }
+  };
+
+  app.get(['/buyer', '/organizer', '/admin'], (req, res) => {
+    const role = req.path.replace(/^\/+/, '').toLowerCase();
+    res.redirect(302, `/dashboard/${role}`);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    const devIndexPath = path.resolve(process.cwd(), 'index.html');
+    app.get('/dashboard/:role', async (req, res, next) => {
+      try {
+        const role = String(req.params.role || '').toLowerCase();
+        if (!DASHBOARD_ROUTE_TITLES[role]) {
+          res.redirect(302, '/dashboard/buyer');
+          return;
+        }
+        const template = fs.readFileSync(devIndexPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        setSeoDiscoveryHeaders(res, 200, true);
+        res.status(200).send(applyDashboardHtml(transformed, role));
+      } catch (err) {
+        next(err);
+      }
+    });
+    app.get(['/', '/events/:id', '/venues/:id'], async (req, res, next) => {
+      try {
+        const template = fs.readFileSync(devIndexPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const { html: enriched, statusCode } = applySeoToHtml(transformed, req);
+        setSeoDiscoveryHeaders(res, statusCode);
+        res.status(statusCode).send(enriched);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
+    const distIndexPath = path.resolve(distDir, 'index.html');
+    app.use(express.static(distDir, { index: false }));
+    app.get('/dashboard/:role', (req, res) => {
+      const role = String(req.params.role || '').toLowerCase();
+      if (!DASHBOARD_ROUTE_TITLES[role]) {
+        res.redirect(302, '/dashboard/buyer');
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(distIndexPath, 'utf-8');
+        setSeoDiscoveryHeaders(res, 200, true);
+        res.status(200).send(applyDashboardHtml(rawHtml, role));
+      } catch {
+        res.sendFile(distIndexPath);
+      }
+    });
+    app.get('*', (req, res) => {
+      try {
+        const rawHtml = fs.readFileSync(distIndexPath, 'utf-8');
+        const { html: enriched, statusCode } = applySeoToHtml(rawHtml, req);
+        setSeoDiscoveryHeaders(res, statusCode);
+        res.status(statusCode).send(enriched);
+      } catch {
+        res.sendFile(distIndexPath);
+      }
     });
   }
 

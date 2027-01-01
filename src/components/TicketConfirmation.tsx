@@ -119,22 +119,22 @@ export function TicketConfirmation({ ticket, onBookAnother }: TicketConfirmation
       </div>
 
       {/* Printable Official Ticket Card */}
-      <div className="print-ticket overflow-hidden rounded-2xl border border-[#D4A34C]/45 bg-[#16161B]">
-        <div className="flex flex-col justify-between gap-4 border-b border-white/10 bg-[#1C1C23] px-6 py-5 sm:flex-row sm:items-center">
+      <div className="print-ticket surface-elevated overflow-hidden border-[var(--border-accent)] shadow-[var(--shadow-gold-rim)]">
+        <div className="flex flex-col justify-between gap-4 border-b border-[var(--border-subtle)] bg-[#1C1C25] px-6 py-5 sm:flex-row sm:items-center">
           <div>
-            <div className="text-xs font-medium text-[#D4A34C]">
+            <div className="section-kicker">
               بلیط رسمی ورود به سالن · تالار هنر پارس
             </div>
-            <h4 className="font-display mt-1.5 text-xl font-bold text-[#F5F2EB]">
+            <h4 className="font-display mt-1.5 text-xl font-bold text-[var(--text-primary)]">
               {ticket.performanceTitle}
             </h4>
           </div>
 
-          <div className="flex items-center gap-3 rounded-lg border border-[#D4A34C]/40 bg-[#0E0E11] px-4 py-2.5">
+          <div className="surface-inset flex items-center gap-3 border-[var(--border-accent)]/70 px-4 py-2.5">
             <div>
-              <div className="text-[11px] text-[#9E978B]">شماره بلیط</div>
+              <div className="text-[11px] text-[var(--text-muted)]">شماره بلیط</div>
               <div
-                className="font-mono-tabular text-base font-bold tracking-wider text-[#D4A34C]"
+                className="font-mono-tabular text-base font-bold tracking-wider text-[var(--accent-gold-bright)]"
                 dir="ltr"
               >
                 {ticket.ticketNumber}
@@ -144,7 +144,7 @@ export function TicketConfirmation({ ticket, onBookAnother }: TicketConfirmation
               type="button"
               onClick={handleCopyTicketNumber}
               aria-label="کپی شماره بلیط"
-              className="no-print rounded-md p-1.5 text-[#B8B2A6] transition-colors hover:bg-white/10 hover:text-[#F5F2EB]"
+              className="no-print rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-white/10 hover:text-[var(--text-primary)]"
             >
               {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
             </button>
@@ -171,7 +171,7 @@ export function TicketConfirmation({ ticket, onBookAnother }: TicketConfirmation
                 <div className="mt-1 font-semibold text-[#F5F2EB]">{ticket.buyerName}</div>
               </div>
               <div>
-                <span className="text-[#9E978B]">شماره موبایل تاییدشده (2FA)</span>
+                <span className="text-[#9E978B]">شماره موبایل ثبت‌نام‌شده</span>
                 <div className="font-mono-tabular mt-1 font-semibold text-[#F5F2EB]" dir="ltr">
                   {ticket.buyerPhone}
                 </div>
@@ -202,6 +202,22 @@ export function TicketConfirmation({ ticket, onBookAnother }: TicketConfirmation
                   </span>
                 ))}
               </div>
+              {ticket.vipLounge?.enabled && (
+                <div className="mt-3 rounded-lg border border-[#D4A34C]/45 bg-[#D4A34C]/10 px-3.5 py-2.5 text-xs text-[#F2CF88]">
+                  <span className="font-bold">{ticket.vipLounge.label}</span>
+                  <span className="text-[#D0C9BC]">
+                    {' '}
+                    · ورود اولویت‌دار بدون صف، پذیرایی لانج و بروشور یادبود (
+                    {toPersianDigits(ticket.vipLounge.quantity)} نفر)
+                  </span>
+                </div>
+              )}
+              {ticket.discount && ticket.discount.discountAmount > 0 && (
+                <div className="mt-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+                  تخفیف اعمال‌شده (<span className="font-mono-tabular font-semibold">{ticket.discount.code}</span>):{' '}
+                  <span className="tabular-nums font-bold">−{formatToman(ticket.discount.discountAmount)}</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -283,7 +299,7 @@ export function TicketConfirmation({ ticket, onBookAnother }: TicketConfirmation
               <div className="rounded-lg border border-white/10 bg-[#1A1A21] p-4 text-xs leading-relaxed text-[#B8B2A6]">
                 <div className="font-semibold text-[#D4A34C]">گواهی خرید قطعی</div>
                 <p className="mt-1.5">
-                  صندلی‌های فوق پس از احراز هویت دو مرحله‌ای پیامکی ({ticket.buyerPhone}) و تسویه با کد پیگیری بانکی{' '}
+                  صندلی‌های فوق پس از ثبت‌نام ({ticket.buyerPhone}) و تسویه با کد پیگیری بانکی{' '}
                   <span className="font-mono-tabular text-[#F5F2EB]" dir="ltr">
                     {ticket.trackingCode}
                   </span>{' '}

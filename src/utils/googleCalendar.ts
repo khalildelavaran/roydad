@@ -26,7 +26,7 @@ interface GoogleCalendarEventResponse {
 
 function buildEventBody(payload: CalendarReminderPayload) {
   const { ticket, startIso, endIso, hoursBefore } = payload;
-  const seatSummary = ticket.seats.map(formatSeatPersian).join(' ، ');
+  const seatSummary = ticket.seats.map((s) => formatSeatPersian(s)).join(' ، ');
   const descriptionLines = [
     `اجرا: ${ticket.performanceTitle}`,
     `محل برگزاری: ${ticket.venue} (${ticket.hallName})`,

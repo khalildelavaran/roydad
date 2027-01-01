@@ -37,7 +37,8 @@ export function SmsPreviewToast({
       aria-live="polite"
     >
       {messages.map((msg) => {
-        const isReminder = msg.id.startsWith('sms-reminder-') || !msg.code;
+        const isInvite = msg.id.startsWith('sms-invite-');
+        const isReminder = msg.id.startsWith('sms-reminder-') || isInvite || !msg.code;
         return (
           <div
             key={msg.id}
@@ -46,12 +47,18 @@ export function SmsPreviewToast({
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#D4A34C]">
                 <MessageSquare className="h-4 w-4 shrink-0" />
-                <span>{isReminder ? 'پیامک یادآوری اجرا' : 'پیامک دریافتی شبیه‌سازی‌شده'}</span>
+                <span>
+                  {isInvite
+                    ? 'دعوت‌نامه دوستان'
+                    : isReminder
+                      ? 'اعلان یادآوری اجرا'
+                      : 'کد تایید ثبت‌نام'}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => onDismiss(msg.id)}
-                aria-label="بستن اعلان پیامک"
+                aria-label="بستن اعلان"
                 className="rounded p-1 text-[#9E978B] transition-colors hover:bg-white/10 hover:text-[#F5F2EB]"
               >
                 <X className="h-4 w-4" />

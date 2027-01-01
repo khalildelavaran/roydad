@@ -74,6 +74,10 @@ export interface InvoiceBreakdown {
   invoiceNumber: string;
   issuedAtFa: string;
   lines: InvoiceSeatLine[];
+  grossSubtotal: number;
+  discountAmount: number;
+  discountCode?: string;
+  discountLabel?: string;
   subtotal: number;
   taxAmount: number;
   vatCore6: number;
@@ -83,31 +87,66 @@ export interface InvoiceBreakdown {
 }
 
 export function computeInvoiceBreakdown(ticket: TicketRecord): InvoiceBreakdown {
+  const loungeFee =
+    ticket.vipLounge?.enabled && ticket.vipLounge.totalFee > 0
+      ? ticket.vipLounge.totalFee
+      : 0;
+  const seatsSum = ticket.seatDetails.reduce((sum, s) => sum + s.price, 0);
+  const grossSubtotal =
+    ticket.originalSubtotal && ticket.originalSubtotal > 0
+      ? ticket.originalSubtotal
+      : seatsSum + loungeFee;
+  const discountAmount =
+    ticket.discount && ticket.discount.discountAmount > 0
+      ? Math.min(ticket.discount.discountAmount, grossSubtotal)
+      : 0;
   const safeSubtotal =
-    ticket.subtotal > 0
+    ticket.subtotal >= 0 && ticket.discount
       ? ticket.subtotal
-      : ticket.seatDetails.reduce((sum, s) => sum + s.price, 0);
+      : ticket.subtotal > 0
+        ? ticket.subtotal
+        : Math.max(0, grossSubtotal - discountAmount);
   const safeTax =
-    ticket.taxAmount >= 0 && ticket.subtotal > 0
+    ticket.taxAmount >= 0 && (ticket.subtotal > 0 || Boolean(ticket.discount))
       ? ticket.taxAmount
       : Math.max(0, ticket.totalAmount - safeSubtotal);
   const safeTotal = safeSubtotal + safeTax;
 
-  // Allocate exact VAT across individual seats so line sums match total exactly
-  let remainingTax = safeTax;
-  const lines: InvoiceSeatLine[] = ticket.seatDetails.map((seat, idx) => {
-    const isLast = idx === ticket.seatDetails.length - 1;
-    const vatAmount = isLast
-      ? remainingTax
-      : Math.round((seat.price / Math.max(safeSubtotal, 1)) * safeTax);
-    remainingTax -= vatAmount;
-    return {
+  const rawItems: { id: string; label: string; tierLabel: string; price: number }[] = [
+    ...ticket.seatDetails.map((seat) => ({
       id: seat.id,
       label: seat.label,
       tierLabel: seat.tierLabel,
-      basePrice: seat.price,
+      price: seat.price,
+    })),
+    ...(loungeFee > 0 && ticket.vipLounge
+      ? [
+          {
+            id: 'vip-lounge',
+            label: ticket.vipLounge.label,
+            tierLabel: `ورود اولویت‌دار و پذیرایی (${toPersianDigits(ticket.vipLounge.quantity)} نفر)`,
+            price: loungeFee,
+          },
+        ]
+      : []),
+  ];
+
+  // Allocate exact VAT across individual line items proportionally so sums match total exactly
+  const itemsTotal = rawItems.reduce((sum, it) => sum + it.price, 0);
+  let remainingTax = safeTax;
+  const lines: InvoiceSeatLine[] = rawItems.map((item, idx) => {
+    const isLast = idx === rawItems.length - 1;
+    const vatAmount = isLast
+      ? remainingTax
+      : Math.round((item.price / Math.max(itemsTotal, 1)) * safeTax);
+    remainingTax -= vatAmount;
+    return {
+      id: item.id,
+      label: item.label,
+      tierLabel: item.tierLabel,
+      basePrice: item.price,
       vatAmount,
-      lineTotal: seat.price + vatAmount,
+      lineTotal: item.price + vatAmount,
     };
   });
 
@@ -130,6 +169,10 @@ export function computeInvoiceBreakdown(ticket: TicketRecord): InvoiceBreakdown 
     invoiceNumber: `INV-${suffix}`,
     issuedAtFa,
     lines,
+    grossSubtotal,
+    discountAmount,
+    discountCode: ticket.discount?.code,
+    discountLabel: ticket.discount?.label,
     subtotal: safeSubtotal,
     taxAmount: safeTax,
     vatCore6,
@@ -342,7 +385,7 @@ export function buildOfficialInvoiceHtml(ticket: TicketRecord): string {
       <div class="party-box">
         <h3>مشخصات خریدار / دارنده گواهی خرید</h3>
         <div class="party-row"><span>نام و نام خانوادگی:</span><strong>${escapeHtml(ticket.buyerName)}</strong></div>
-        <div class="party-row"><span>موبایل تاییدشده (2FA):</span><span class="mono">${escapeHtml(ticket.buyerPhone)}</span></div>
+        <div class="party-row"><span>موبایل ثبت‌نام‌شده:</span><span class="mono">${escapeHtml(ticket.buyerPhone)}</span></div>
         <div class="party-row"><span>نشانی ایمیل:</span><span class="mono">${escapeHtml(ticket.buyerEmail || '—')}</span></div>
         <div class="party-row"><span>روش پرداخت:</span><span>${escapeHtml(ticket.bankName)} (<span class="mono">${escapeHtml(ticket.cardMasked)}</span>)</span></div>
       </div>
@@ -372,13 +415,25 @@ export function buildOfficialInvoiceHtml(ticket: TicketRecord): string {
           <strong>${escapeHtml(ticket.performanceTitle)}</strong>
           در تاریخ <strong>${escapeHtml(ticket.dateLabel)}</strong>
           ساعت <strong>${escapeHtml(toPersianDigits(ticket.timeLabel))}</strong>
-          پس از احراز هویت دو مرحله‌ای پیامکی و تایید پرداخت اینترنتی صادر و به نام خریدار ثبت قطعی شده است.
+          پس از ثبت‌نام و تایید پرداخت اینترنتی صادر و به نام خریدار ثبت قطعی شده است.
         </p>
       </div>
 
       <div class="totals">
+        ${
+          b.discountAmount > 0
+            ? `<div class="totals-row">
+          <span>جمع کل قبل از تخفیف:</span>
+          <span>${escapeHtml(formatToman(b.grossSubtotal))}</span>
+        </div>
+        <div class="totals-row" style="color:#047857">
+          <span>تخفیف (${escapeHtml(b.discountCode || 'بن')}):</span>
+          <span>−${escapeHtml(formatToman(b.discountAmount))}</span>
+        </div>`
+            : ''
+        }
         <div class="totals-row">
-          <span>جمع کل مبلغ پایه (قبل از مالیات):</span>
+          <span>جمع کل مبلغ پایه (مشمول مالیات):</span>
           <strong>${escapeHtml(formatToman(b.subtotal))}</strong>
         </div>
         <div class="totals-row">
@@ -428,4 +483,60 @@ export function downloadOfficialInvoice(ticket: TicketRecord): void {
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function printOfficialInvoice(ticket: TicketRecord): boolean {
+  try {
+    const html = buildOfficialInvoiceHtml(ticket);
+    const frameId = 'invoice-print-iframe';
+    const existing = document.getElementById(frameId);
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.id = frameId;
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+
+    let triggered = false;
+    const triggerPrint = () => {
+      if (triggered) return;
+      triggered = true;
+      try {
+        const win = iframe.contentWindow;
+        if (!win || typeof win.print !== 'function') {
+          downloadOfficialInvoice(ticket);
+          return;
+        }
+        win.focus();
+        win.print();
+      } catch {
+        downloadOfficialInvoice(ticket);
+      } finally {
+        window.setTimeout(() => {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        }, 60_000);
+      }
+    };
+
+    iframe.onload = () => {
+      window.setTimeout(triggerPrint, 80);
+    };
+
+    document.body.appendChild(iframe);
+    iframe.srcdoc = html;
+    return true;
+  } catch {
+    downloadOfficialInvoice(ticket);
+    return false;
+  }
 }

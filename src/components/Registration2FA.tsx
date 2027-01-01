@@ -104,7 +104,7 @@ export function Registration2FA({
         previewSms?: SmsPreviewMessage;
       };
       if (!res.ok) {
-        setError(data.error ?? 'خطا در ارسال کد تایید پیامکی.');
+        setError(data.error ?? 'خطا در ارسال کد تایید ثبت‌نام.');
         return;
       }
       if (data.previewSms) {
@@ -115,7 +115,7 @@ export function Registration2FA({
       setOtpDigits(['', '', '', '', '', '']);
       window.setTimeout(() => inputRefs.current[0]?.focus(), 100);
     } catch {
-      setError('ارتباط با سرور پیامک برقرار نشد.');
+      setError('ارتباط با سامانه ثبت‌نام برقرار نشد.');
     } finally {
       setLoading(false);
     }
@@ -193,17 +193,17 @@ export function Registration2FA({
   };
 
   return (
-    <div className="mx-auto max-w-3xl rounded-xl border border-white/10 bg-[#141418] p-6 sm:p-8">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
+    <div className="surface-elevated mx-auto max-w-3xl p-6 sm:p-8">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
         <div>
-          <h3 className="text-lg font-bold text-[#F5F2EB]">
+          <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
             {phase === 'register'
-              ? 'ثبت‌نام خریدار و دریافت کد پیامکی (2FA)'
-              : 'احراز هویت دو مرحله‌ای با پیامک (2FA)'}
+              ? 'ثبت‌نام خریدار'
+              : 'تکمیل ثبت‌نام و تایید کد'}
           </h3>
-          <p className="mt-1 text-xs text-[#9E978B]">
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
             {toPersianDigits(selectedSeatsCount)} صندلی انتخاب‌شده · مبلغ قابل پرداخت:{' '}
-            <span className="tabular-nums font-semibold text-[#D4A34C]">
+            <span className="tabular-nums font-bold text-[var(--accent-gold-bright)]">
               {formatToman(totalAmount)}
             </span>
           </p>
@@ -212,7 +212,7 @@ export function Registration2FA({
         <button
           type="button"
           onClick={phase === 'otp' ? () => setPhase('register') : onBackToSeats}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-1.5 text-xs font-medium text-[#D0C9BC] transition-colors hover:border-[#D4A34C] hover:text-[#F5F2EB]"
+          className="btn-secondary-modern inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
         >
           <ArrowRight className="h-3.5 w-3.5" />
           <span>{phase === 'otp' ? 'ویرایش اطلاعات ثبت‌نام' : 'بازگشت به انتخاب صندلی'}</span>
@@ -222,7 +222,7 @@ export function Registration2FA({
       {error && (
         <div
           role="alert"
-          className="mb-6 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-200"
+          className="mb-6 rounded-lg border border-rose-400/40 bg-rose-500/12 px-4 py-3 text-xs font-medium text-rose-200"
         >
           {error}
         </div>
@@ -275,7 +275,7 @@ export function Registration2FA({
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-[#D0C9BC]">
-                شماره موبایل (جهت ارسال کد 2FA و بلیط) <span className="text-[#D4A34C]">*</span>
+                شماره موبایل (جهت ثبت‌نام و دریافت بلیط) <span className="text-[#D4A34C]">*</span>
               </label>
               <input
                 type="tel"
@@ -322,15 +322,15 @@ export function Registration2FA({
           <div className="flex items-center justify-between gap-4 border-t border-white/10 pt-5">
             <div className="flex items-center gap-2 text-xs text-[#9E978B]">
               <ShieldCheck className="h-4 w-4 text-[#D4A34C]" />
-              <span>پس از ثبت‌نام، کد تایید دو مرحله‌ای پیامک می‌شود.</span>
+              <span>پس از ثبت‌نام، کد تایید برای شما ارسال می‌شود.</span>
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="shrink-0 whitespace-nowrap rounded-lg bg-[#D4A34C] px-6 py-3 text-sm font-semibold text-[#0E0E11] transition-colors hover:bg-[#E0B15A] disabled:opacity-60"
+              className="btn-gold-modern min-h-[42px] shrink-0 whitespace-nowrap rounded-lg px-6 py-3 text-sm font-bold text-[#0E0E11] disabled:opacity-60"
             >
-              {loading ? 'در حال ارسال پیامک...' : 'ثبت‌نام و ارسال پیامک تایید'}
+              {loading ? 'در حال ثبت‌نام...' : 'ثبت‌نام و ادامه'}
             </button>
           </div>
         </form>
@@ -339,10 +339,10 @@ export function Registration2FA({
           <div className="rounded-lg border border-[#D4A34C]/30 bg-[#1A1A20] p-4 text-xs leading-relaxed text-[#E5DFD3]">
             <div className="flex items-center gap-2 font-semibold text-[#D4A34C]">
               <Smartphone className="h-4 w-4" />
-              <span>کد تایید ۶ رقمی پیامک شد</span>
+              <span>کد تایید ۶ رقمی ثبت‌نام ارسال شد</span>
             </div>
             <p className="mt-1.5 text-[#B8B2A6]">
-              کد احراز هویت دو مرحله‌ای (2FA) به شماره{' '}
+              کد تایید ثبت‌نام به شماره{' '}
               <span className="font-mono-tabular font-semibold text-[#F5F2EB]" dir="ltr">
                 {phone}
               </span>{' '}
@@ -382,7 +382,7 @@ export function Registration2FA({
                   onClick={() => requestOtp()}
                   className="font-medium text-[#D4A34C] hover:underline"
                 >
-                  ارسال مجدد کد تایید پیامکی
+                  ارسال مجدد کد تایید ثبت‌نام
                 </button>
               )}
             </div>

@@ -14,6 +14,8 @@ interface PaymentGatewayProps {
   performance: Performance;
   sessionId: string;
   selectedSeats: string[];
+  vipLoungeEnabled: boolean;
+  promoCode: string;
   totalAmount: number;
   buyer: BuyerRegistration;
   verificationToken: string;
@@ -29,6 +31,8 @@ export function PaymentGateway({
   performance,
   sessionId,
   selectedSeats,
+  vipLoungeEnabled,
+  promoCode,
   totalAmount,
   buyer,
   verificationToken,
@@ -127,6 +131,8 @@ export function PaymentGateway({
           performanceId: performance.id,
           sessionId,
           seats: selectedSeats,
+          vipLoungeEnabled,
+          promoCode: promoCode || undefined,
           cardNumber: rawCardDigits,
           cvv2,
           expMonth,
@@ -167,31 +173,31 @@ export function PaymentGateway({
   )}`;
 
   return (
-    <div className="mx-auto max-w-3xl rounded-xl border border-white/10 bg-[#141418] p-6 sm:p-8">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
+    <div className="surface-elevated mx-auto max-w-3xl p-6 sm:p-8">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#D4A34C]/40 bg-[#D4A34C]/10 text-[#D4A34C]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-accent)] bg-[var(--accent-gold-soft)] text-[var(--accent-gold-bright)]">
             <CreditCard className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-lg font-bold text-[#F5F2EB]">
+            <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
               درگاه پرداخت اینترنتی امن شاپرک
             </h3>
-            <p className="mt-0.5 text-xs text-[#9E978B]">
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
               پذیرنده: سامانه فروش بلیط تالار هنر پارس · خریدار تاییدشده: {buyer.fullName}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="rounded-lg border border-white/10 bg-[#1A1A20] px-3 py-1.5 text-xs text-[#D0C9BC]">
+          <div className="surface-inset px-3 py-1.5 text-xs text-[var(--text-secondary)]">
             <span>زمان باقی‌مانده: </span>
-            <span className="tabular-nums font-bold text-[#D4A34C]">{formattedTimer}</span>
+            <span className="tabular-nums font-bold text-[var(--accent-gold-bright)]">{formattedTimer}</span>
           </div>
           <button
             type="button"
             onClick={onBackToRegistration}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-xs text-[#D0C9BC] hover:border-[#D4A34C]"
+            className="btn-secondary-modern inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
           >
             <ArrowRight className="h-3.5 w-3.5" />
             <span>بازگشت</span>
@@ -200,15 +206,25 @@ export function PaymentGateway({
       </div>
 
       {/* Payment Summary Banner */}
-      <div className="mb-6 flex flex-col justify-between gap-3 rounded-lg border border-white/10 bg-[#1A1A20] p-4 sm:flex-row sm:items-center">
-        <div className="text-xs text-[#B8B2A6]">
-          <div className="font-semibold text-[#F5F2EB]">{performance.title}</div>
+      <div className="surface-inset mb-6 flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
+        <div className="text-xs text-[var(--text-secondary)]">
+          <div className="text-sm font-bold text-[var(--text-primary)]">{performance.title}</div>
           <div className="mt-1">
             تعداد بلیط: {toPersianDigits(selectedSeats.length)} عدد · شماره موبایل:{' '}
             <span className="font-mono-tabular" dir="ltr">
               {buyer.phone}
             </span>
           </div>
+          {vipLoungeEnabled && (
+            <div className="mt-1.5 text-[11px] font-medium text-[#D4A34C]">
+              شامل پکیج پذیرایی و لانج اختصاصی VIP و ورود اولویت‌دار
+            </div>
+          )}
+          {promoCode && (
+            <div className="mt-1 text-[11px] font-medium text-emerald-300">
+              کد تخفیف اعمال‌شده: <span className="font-mono-tabular">{promoCode}</span>
+            </div>
+          )}
         </div>
         <div className="text-left">
           <div className="text-xs text-[#9E978B]">مبلغ قابل پرداخت</div>
@@ -320,7 +336,7 @@ export function PaymentGateway({
               onClick={requestDynamicPin}
               className="shrink-0 whitespace-nowrap rounded-lg border border-[#D4A34C]/50 bg-[#D4A34C]/10 px-4 py-2.5 text-xs font-semibold text-[#D4A34C] transition-colors hover:bg-[#D4A34C]/20 disabled:opacity-60"
             >
-              {pinLoading ? 'در حال ارسال...' : 'درخواست رمز پویا (پیامک)'}
+              {pinLoading ? 'در حال ارسال...' : 'درخواست رمز پویا'}
             </button>
           </div>
         </div>

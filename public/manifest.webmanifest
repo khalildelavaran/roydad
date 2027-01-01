@@ -1,0 +1,20 @@
+{
+  "name": "تالار هنر پارس | سامانه فروش بلیط سالن",
+  "short_name": "تالار هنر پارس",
+  "description": "سامانه جامع رزرو و فروش آنلاین بلیط کنسرت و تئاتر با انتخاب تعاملی صندلی، ثبت‌نام، درگاه پرداخت آنلاین و صدور آنی شماره بلیط.",
+  "lang": "fa-IR",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0E0E11",
+  "theme_color": "#0E0E11",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

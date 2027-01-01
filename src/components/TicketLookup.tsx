@@ -51,23 +51,23 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
   };
 
   return (
-    <section id="lookup" className="no-print border-b border-white/10 bg-[#0E0E11] py-16">
-      <div className="mx-auto max-w-[1280px] px-6">
+    <section id="lookup" className="no-print section-band">
+      <div className="container-shell">
         <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <p className="text-xs font-medium text-[#D4A34C]">استعلام و چاپ مجدد</p>
-            <h2 className="font-display mt-2 text-2xl font-bold text-[#F5F2EB] sm:text-3xl">
+            <p className="section-kicker">استعلام و چاپ مجدد</p>
+            <h2 className="section-heading mt-2">
               پیگیری شماره بلیط و سوابق خرید
             </h2>
           </div>
 
           {firebaseUser ? (
-            <div className="flex items-center gap-3 text-xs text-[#B8B2A6]">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">
               <span>حساب متصل: {firebaseUser.email}</span>
               <button
                 type="button"
                 onClick={() => void signOutUser()}
-                className="rounded-lg border border-white/15 px-3 py-1.5 text-[#F5F2EB] hover:border-[#D4A34C]"
+                className="btn-secondary-modern min-h-[38px] rounded-lg px-3.5 py-1.5 font-medium"
               >
                 خروج
               </button>
@@ -76,7 +76,7 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
             <button
               type="button"
               onClick={() => void signInWithGoogle()}
-              className="shrink-0 whitespace-nowrap rounded-lg border border-white/20 bg-[#16161B] px-4 py-2 text-xs font-medium text-[#F5F2EB] transition-colors hover:border-[#D4A34C] hover:text-[#D4A34C]"
+              className="btn-secondary-modern min-h-[42px] shrink-0 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-medium"
             >
               ورود با گوگل برای مشاهده بلیط‌های ذخیره‌شده
             </button>
@@ -86,11 +86,11 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
         {/* Lookup Form */}
         <form
           onSubmit={handleLookup}
-          className="rounded-xl border border-white/10 bg-[#141418] p-6"
+          className="surface-elevated p-6 sm:p-7"
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 sm:items-end">
             <div className="sm:col-span-5">
-              <label className="mb-1.5 block text-xs font-medium text-[#D0C9BC]">
+              <label className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">
                 شماره بلیط
               </label>
               <input
@@ -100,12 +100,12 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
                 value={ticketNumber}
                 onChange={(e) => setTicketNumber(e.target.value)}
                 placeholder="TKT-1405-123456"
-                className="font-mono-tabular w-full rounded-lg border border-white/15 bg-[#0E0E11] px-4 py-2.5 text-left text-sm text-[#F5F2EB] placeholder:text-[#6B665D] focus:border-[#D4A34C] focus:outline-none"
+                className="field-control font-mono-tabular min-h-[44px] w-full px-4 py-2.5 text-left text-sm"
               />
             </div>
 
             <div className="sm:col-span-5">
-              <label className="mb-1.5 block text-xs font-medium text-[#D0C9BC]">
+              <label className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">
                 شماره موبایل خریدار
               </label>
               <input
@@ -115,7 +115,7 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="09123456789"
-                className="font-mono-tabular w-full rounded-lg border border-white/15 bg-[#0E0E11] px-4 py-2.5 text-left text-sm text-[#F5F2EB] placeholder:text-[#6B665D] focus:border-[#D4A34C] focus:outline-none"
+                className="field-control font-mono-tabular min-h-[44px] w-full px-4 py-2.5 text-left text-sm"
               />
             </div>
 
@@ -123,7 +123,7 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
               <button
                 type="submit"
                 disabled={loading}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#D4A34C] px-4 py-2.5 text-sm font-semibold text-[#0E0E11] transition-colors hover:bg-[#E0B15A] disabled:opacity-60"
+                className="btn-gold-modern inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-bold text-[#0E0E11] disabled:opacity-60"
               >
                 <Search className="h-4 w-4" />
                 <span>{loading ? 'جستجو...' : 'استعلام'}</span>
@@ -134,7 +134,7 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
           {error && (
             <div
               role="alert"
-              className="mt-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+              className="mt-4 rounded-lg border border-rose-400/40 bg-rose-500/12 px-4 py-3 text-xs text-rose-200"
             >
               {error}
             </div>
@@ -147,13 +147,13 @@ export function TicketLookup({ firebaseUser, lastIssuedTicket }: TicketLookupPro
           </div>
         )}
 
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 text-xs text-[#9E978B]">
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-muted)]">
           <span>
             برای مشاهده پروفایل، آمار خریدهای قبلی و تاریخچه کامل تراکنش‌های بانکی به بخش حساب کاربری مراجعه کنید.
           </span>
           <a
             href="#profile"
-            className="shrink-0 font-medium text-[#D4A34C] hover:underline"
+            className="shrink-0 font-semibold text-[var(--accent-gold-bright)] underline-offset-4 hover:underline"
           >
             رفتن به پروفایل خریدار
           </a>

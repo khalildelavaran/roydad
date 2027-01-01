@@ -9,6 +9,33 @@ export interface PerformanceSession {
   durationMinutes?: number;
 }
 
+export interface HallBlockConfig {
+  id: string;
+  name: string;
+  tier: SeatTier;
+  rows: number;
+  columns: number;
+}
+
+export interface SeatLayoutConfig {
+  /** تعداد کل ردیف‌های سالن (۳ تا ۲۰) در حالت ساده */
+  rows: number;
+  /** تعداد پیش‌فرض ستون‌ها / صندلی‌ها در هر ردیف (۴ تا ۲۴) در حالت ساده */
+  columns: number;
+  /** محل راهرو مرکزی (تعداد ستون در بلوک سمت راست قبل از راهرو) */
+  aisleAfterColumn?: number;
+  /** تعداد صندلی اختصاصی برای هر ردیف (اختیاری؛ در صورت عدم تعریف از columns استفاده می‌شود) */
+  seatsPerRow?: number[];
+  /** تعداد ردیف اختصاص‌یافته به هر جایگاه */
+  tierRows?: {
+    vip: number;
+    standard: number;
+    balcony: number;
+  };
+  /** تعریف بلوک‌های مجزای سالن (در صورت تعریف، هر بلوک تعداد ردیف و ستون مستقل دارد) */
+  blocks?: HallBlockConfig[];
+}
+
 export interface Performance {
   id: string;
   title: string;
@@ -22,6 +49,7 @@ export interface Performance {
   directorOrMaestro: string;
   description: string;
   bannerUrl: string;
+  bannerAlt?: string;
   isFeatured: boolean;
   isActive: boolean;
   pricing: {
@@ -29,11 +57,33 @@ export interface Performance {
     standard: number;
     balcony: number;
   };
+  seatLayout?: SeatLayoutConfig;
   sessions: PerformanceSession[];
   initialBookedSeats: string[];
   bookedSeats?: string[];
   organizerId?: string;
   organizerName?: string;
+}
+
+export interface ManagedVenue {
+  id: string;
+  name: string;
+  city: string;
+  region: string;
+  district: string;
+  postalCode: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  capacity: number;
+  accessibility: string;
+  summary: string;
+  halls: string[];
+  seatLayout: SeatLayoutConfig;
+  isSeeded?: boolean;
+  updatedAtIso?: string;
+  totalSeats?: number;
+  blockCount?: number;
 }
 
 export interface SeatItem {
@@ -44,6 +94,9 @@ export interface SeatItem {
   tier: SeatTier;
   tierLabel: string;
   price: number;
+  blockIndex?: number;
+  blockId?: string;
+  blockName?: string;
 }
 
 export interface BuyerRegistration {
@@ -74,6 +127,21 @@ export interface TicketRecord {
   subtotal: number;
   taxAmount: number;
   totalAmount: number;
+  originalSubtotal?: number;
+  discount?: {
+    code: string;
+    label: string;
+    type: 'percent' | 'fixed';
+    value: number;
+    discountAmount: number;
+  };
+  vipLounge?: {
+    enabled: boolean;
+    label: string;
+    pricePerSeat: number;
+    quantity: number;
+    totalFee: number;
+  };
   buyerName: string;
   buyerPhone: string;
   buyerEmail: string;
@@ -191,6 +259,80 @@ export interface AdminAnalyticsData {
     buyerName: string;
     createdAtIso: string;
   }[];
+  monthlyCategoryBreakdown: {
+    categories: string[];
+    bySessionMonth: {
+      monthKey: string;
+      label: string;
+      totalRevenue: number;
+      byCategory: Record<string, number>;
+    }[];
+    byPurchaseMonth: {
+      monthKey: string;
+      label: string;
+      totalRevenue: number;
+      byCategory: Record<string, number>;
+    }[];
+    categoryTotalsCombined: {
+      category: string;
+      revenue: number;
+      bookedSeats: number;
+      sharePct: number;
+    }[];
+    categoryTotalsOnline: {
+      category: string;
+      revenue: number;
+      bookedSeats: number;
+      sharePct: number;
+    }[];
+  };
+  revenueBreakdown: {
+    defaultCommissionRatePct: number;
+    vatRatePct: number;
+    rows: {
+      performanceId: string;
+      title: string;
+      shortTitle: string;
+      category: string;
+      venue: string;
+      sessionsCount: number;
+      bookedSeats: number;
+      totalSeats: number;
+      baseSubtotal: number;
+      vatCore6: number;
+      duties3: number;
+      taxAmount: number;
+      grossRevenue: number;
+      commissionAmount: number;
+      netOrganizerPayout: number;
+      onlineOrdersCount: number;
+      onlineSeats: number;
+      onlineBaseSubtotal: number;
+      onlineVatCore6: number;
+      onlineDuties3: number;
+      onlineTaxAmount: number;
+      onlineGrossRevenue: number;
+    }[];
+    totals: {
+      sessionsCount: number;
+      bookedSeats: number;
+      totalSeats: number;
+      baseSubtotal: number;
+      vatCore6: number;
+      duties3: number;
+      taxAmount: number;
+      grossRevenue: number;
+      commissionAmount: number;
+      netOrganizerPayout: number;
+      onlineOrdersCount: number;
+      onlineSeats: number;
+      onlineBaseSubtotal: number;
+      onlineVatCore6: number;
+      onlineDuties3: number;
+      onlineTaxAmount: number;
+      onlineGrossRevenue: number;
+    };
+  };
 }
 
 export interface ReminderRecord {
@@ -311,6 +453,7 @@ export interface AdminPerformanceRow {
     standard: number;
     balcony: number;
   };
+  performance?: Performance;
 }
 
 export interface AdminOrganizerRow {
